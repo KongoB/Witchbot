@@ -20,6 +20,12 @@ namespace embedserver
             {
                 return await TweetHandler.HandleGifAsync(tweetId, httpClient, cache);
             });
+
+            // Called by the bot (not Discord) before it posts a gif link. Waits until the webp is ready.
+            app.MapGet("/gif/prepare/{tweetId}", async (string tweetId) =>
+            {
+                return await TweetHandler.PrepareGifAsync(tweetId, httpClient, cache);
+            });
         }
     }
 

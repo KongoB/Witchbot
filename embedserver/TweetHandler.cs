@@ -29,7 +29,7 @@ namespace embedserver
                 .FirstOrDefault();
 
                 if (videos[0].Type == "gif")
-                    _ = HandleGifAsync(tweetId, httpClient, cache);
+                    _ = EnsureGifAsync(tweetId, httpClient, cache);
 
                 string videoUrl = bestFormat?.Url ?? videos[0].Url!;
 
@@ -163,7 +163,8 @@ namespace embedserver
 
 
             var hasVideo = videos != null && videos.Any();
-            return Results.Json(new { has_video = hasVideo });
+            var isGif = hasVideo && videos![0].Type == "gif";
+            return Results.Json(new { has_video = hasVideo, is_gif = isGif });
         }
 
         public static async Task<IResult> HandleActivityAsync(string username, string tweetId, HttpClient httpClient, MemoryCache cache, string baseUrl)
@@ -305,60 +306,120 @@ namespace embedserver
             };
             return Results.Json(response);
         }
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task<bool>> InFlight = new();
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<Task<bool>>> InFlight = new();
+        private static readonly TimeSpan TranscodeTimeout = TimeSpan.FromSeconds(60);
+
+        private static string GifPath(string tweetId) =>
+            Path.Combine(Path.GetTempPath(), "twittergifs", $"{tweetId}.webp");
+
+        /// <summary>
+        /// Makes sure the webp for this tweet exists on disk, transcoding it if needed.
+        /// Returns true when the file is ready. Never throws.
+        /// If several callers ask for the same gif at once, they all wait for the same single transcode.
+        /// </summary>
+        public static async Task<bool> EnsureGifAsync(string tweetId, HttpClient httpClient, MemoryCache cache)
+        {
+            string webpPath = GifPath(tweetId);
+            if (File.Exists(webpPath)) return true;
+
+            string dir = Path.GetDirectoryName(webpPath)!;
+            Directory.CreateDirectory(dir);
+
+            // Lazy makes sure only one transcode ever starts per gif, even if two requests arrive at the same moment.
+            var transcode = InFlight.GetOrAdd(tweetId,
+                id => new Lazy<Task<bool>>(() => TranscodeAsync(id, httpClient, cache, dir, webpPath)));
+            try
+            {
+                return await transcode.Value;
+            }
+            finally
+            {
+                InFlight.TryRemove(tweetId, out _);
+            }
+        }
+
+        /// <summary>Called by the bot before it posts a gif link. Answers only once the webp is ready (or failed).</summary>
+        public static async Task<IResult> PrepareGifAsync(string tweetId, HttpClient httpClient, MemoryCache cache)
+        {
+            bool ok = await EnsureGifAsync(tweetId, httpClient, cache);
+            return Results.Json(new { ok });
+        }
 
         public static async Task<IResult> HandleGifAsync(string tweetId, HttpClient httpClient, MemoryCache cache)
         {
-            string dir = Path.Combine(Path.GetTempPath(), "twittergifs");
-            Directory.CreateDirectory(dir);
-            string webpPath = Path.Combine(dir, $"{tweetId}.webp");
+            bool ok = await EnsureGifAsync(tweetId, httpClient, cache);
+            if (!ok) return Results.StatusCode(500);
 
-            if (!File.Exists(webpPath))
-            {
-                var task = InFlight.GetOrAdd(tweetId,
-                    id => TranscodeAsync(id, httpClient, cache, dir, webpPath));
-
-                bool ok = await task;
-                InFlight.TryRemove(tweetId, out _);
-
-                if (!ok) return Results.StatusCode(500);
-            }
-
-            return Results.File(webpPath, "image/webp");
+            return Results.File(GifPath(tweetId), "image/webp");
         }
 
         private static async Task<bool> TranscodeAsync(string tweetId, HttpClient httpClient, MemoryCache cache, string dir, string webpPath)
         {
-            var tweetData = await FetchTweetAsync("", tweetId, httpClient, cache); 
-            var video = tweetData?.Tweet?.Media?.Videos?.FirstOrDefault(); 
-            if (video?.Url == null) return false; 
+            string mp4Path = Path.Combine(dir, $"{tweetId}.mp4");
+            string tempPath = Path.Combine(dir, $"{tweetId}.tmp.webp");
+            var timer = System.Diagnostics.Stopwatch.StartNew();
 
-            Console.WriteLine($"Transcoding gif for {tweetId}");
-
-            string mp4Path = Path.Combine(dir, $"{tweetId}.mp4"); 
-            string tempPath = Path.Combine(dir, $"{tweetId}.tmp.webp"); 
-
-            var bytes = await httpClient.GetByteArrayAsync(video.Url); 
-            await File.WriteAllBytesAsync(mp4Path, bytes); 
-
-            var psi = new System.Diagnostics.ProcessStartInfo 
+            try
             {
-                FileName = "ffmpeg",
-                Arguments = $"-y -loglevel error -i \"{mp4Path}\" -c:v libwebp -q:v 75 -loop 0 \"{tempPath}\""
-            };
-            using var proc = System.Diagnostics.Process.Start(psi)!; 
-            await proc.WaitForExitAsync(); 
-            File.Delete(mp4Path); 
+                var tweetData = await FetchTweetAsync("", tweetId, httpClient, cache);
+                var video = tweetData?.Tweet?.Media?.Videos?.FirstOrDefault();
+                if (video?.Url == null) return false;
 
-            if (proc.ExitCode != 0 || !File.Exists(tempPath)) 
+                Console.WriteLine($"Transcoding gif for {tweetId}");
+
+                var bytes = await httpClient.GetByteArrayAsync(video.Url);
+                await File.WriteAllBytesAsync(mp4Path, bytes);
+
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "ffmpeg",
+                    RedirectStandardError = true
+                };
+                foreach (string arg in new[] { "-y", "-loglevel", "error", "-i", mp4Path,
+                                               "-c:v", "libwebp", "-q:v", "75", "-loop", "0", tempPath })
+                {
+                    psi.ArgumentList.Add(arg);
+                }
+
+                using var proc = System.Diagnostics.Process.Start(psi)!;
+
+                // Read ffmpeg's error output while it runs. If nobody reads it, the output buffer
+                // can fill up and ffmpeg freezes waiting for someone to empty it.
+                Task<string> stderr = proc.StandardError.ReadToEndAsync();
+
+                using var timeout = new CancellationTokenSource(TranscodeTimeout);
+                try
+                {
+                    await proc.WaitForExitAsync(timeout.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    proc.Kill(entireProcessTree: true);
+                    Console.WriteLine($"ffmpeg timed out for {tweetId} after {TranscodeTimeout.TotalSeconds}s");
+                    return false;
+                }
+
+                string errors = await stderr;
+                if (proc.ExitCode != 0 || !File.Exists(tempPath))
+                {
+                    Console.WriteLine($"ffmpeg failed for {tweetId}: {errors}");
+                    return false;
+                }
+
+                File.Move(tempPath, webpPath, overwrite: true);
+                Console.WriteLine($"Transcode complete for {tweetId} in {timer.Elapsed.TotalSeconds:0.0}s");
+                return true;
+            }
+            catch (Exception e)
             {
-                Console.WriteLine($"ffmpeg failed for {tweetId}");
+                Console.WriteLine($"Gif transcode failed for {tweetId}: {e.Message}");
                 return false;
             }
-
-            File.Move(tempPath, webpPath, overwrite: true); 
-            Console.WriteLine($"Transcode complete for {tweetId}");
-            return true;
+            finally
+            {
+                try { File.Delete(mp4Path); } catch { }
+                try { File.Delete(tempPath); } catch { }
+            }
         }
 
         private static string FormatCount(int n) =>

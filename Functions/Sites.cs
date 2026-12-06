@@ -5,7 +5,7 @@ namespace vxtwitterbot.Functions
     public class Sites
     {
 
-        public static async Task<string?> TwitterFunc(string message, HttpClient httpClient, string baseUrl, string embedServerUrl)
+        public static async Task<TwitterFix?> TwitterFunc(string message, HttpClient httpClient, string baseUrl, string embedServerUrl)
         {
 
             if (message.Contains("twitter") || message.Contains("x.com"))
@@ -18,17 +18,16 @@ namespace vxtwitterbot.Functions
                     return null;
                 }
 
-                string? output = await Links.ProcessTwitterLinks(filteredLinks, httpClient, baseUrl, embedServerUrl);
+                TwitterFix? fix = await Links.ProcessTwitterLinks(filteredLinks, httpClient, baseUrl, embedServerUrl);
 
-                if (string.IsNullOrEmpty(output))
+                if (fix == null || string.IsNullOrEmpty(fix.Content))
                 {
                     return null;
                 }
 
-                output = Links.CheckIfSpoilerTag(output, message);
-                
+                fix.Content = Links.CheckIfSpoilerTag(fix.Content, message);
 
-                return output;
+                return fix;
 
             }
             return null;

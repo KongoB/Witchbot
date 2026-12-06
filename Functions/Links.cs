@@ -41,17 +41,18 @@ namespace vxtwitterbot.Functions
             return match;
         }
 
-        public static async Task<string?> ProcessTwitterLinks(MatchCollection match, HttpClient httpClient, string baseUrl, string embedServerUrl)
+        public static async Task<TwitterFix?> ProcessTwitterLinks(MatchCollection match, HttpClient httpClient, string baseUrl, string embedServerUrl)
         {
-
-            StringBuilder links = new StringBuilder();
-
-            bool firstMessage = true;
+            var fix = new TwitterFix();
+            var lines = new List<string>();
             bool hasVideo = false;
 
             foreach (Match link in match)
             {
-                var response = await httpClient.GetAsync($"{embedServerUrl}/check/{link.Groups[1].Value}/{link.Groups[2].Value}");
+                string username = link.Groups[1].Value;
+                string tweetId = link.Groups[2].Value;
+
+                var response = await httpClient.GetAsync($"{embedServerUrl}/check/{username}/{tweetId}");
                 string json = await response.Content.ReadAsStringAsync();
                 var result = JsonSerializer.Deserialize<CheckResponseForTweetVideo>(json);
 
@@ -60,36 +61,19 @@ namespace vxtwitterbot.Functions
 
                 if (linkHasVideo)
                 {
-                    if (firstMessage)
-                    {
-                        links.Append($"{baseUrl}/{link.Groups[1].Value}/status/{link.Groups[2].Value}");
-                        firstMessage = false;
-                    }
-                    else
-                    {
-                        links.Append($"\n{baseUrl}/{link.Groups[1].Value}/status/{link.Groups[2].Value}");
-                    }
+                    lines.Add($"{baseUrl}/{username}/status/{tweetId}");
+                    if (result?.IsGif ?? false) fix.GifIds.Add(tweetId);
                 }
                 else
                 {
-                    if (firstMessage)
-                    {
-                        links.Append(link.Groups[0].Value);
-                        firstMessage = false;
-                    }
-                    else
-                    {
-                        links.Append($"\n{link.Groups[0].Value}");
-                    }
+                    lines.Add(link.Groups[0].Value);
                 }
             }
-            if (hasVideo)
-            {
-                return links.ToString();
-            }
 
-            return null;
+            if (!hasVideo) return null;
 
+            fix.Content = string.Join("\n", lines);
+            return fix;
         }
 
 
@@ -150,6 +134,16 @@ namespace vxtwitterbot.Functions
     {
         [JsonPropertyName("has_video")]
         public bool HasVideo { get; set; }
+
+        [JsonPropertyName("is_gif")]
+        public bool IsGif { get; set; }
+    }
+
+    /// <summary>What the bot should post for a message containing tweet links.</summary>
+    public class TwitterFix
+    {
+        public string Content { get; set; } = "";
+        public List<string> GifIds { get; set; } = new();   // gifs that still have to be transcoded
     }
 
 

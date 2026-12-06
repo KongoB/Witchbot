@@ -23,24 +23,11 @@ namespace vxtwitterbot.Functions
 
             {
 
-                string? output = await Sites.TwitterFunc(message, httpClient, jsonReader.BaseUrl, jsonReader.EmbedServerUrl);
+                TwitterFix? twitterFix = await Sites.TwitterFunc(message, httpClient, jsonReader.BaseUrl, jsonReader.EmbedServerUrl);
 
-                if (!string.IsNullOrEmpty(output))
+                if (twitterFix != null)
                 {
-                    if (string.IsNullOrEmpty(output)) return;
-
-                    var builder = new DiscordMessageBuilder()
-                        .WithContent($"{output}\nPosted by {e.Message.Author?.Mention}")
-                        .WithAllowedMentions(Mentions.None);
-
-                    await Respond(e, builder);
-
-                    await e.Message.ModifyEmbedSuppressionAsync(hideEmbeds: true);
-                    await Task.Delay(2000);
-                    if (e.Message.Embeds.Any())
-                    {
-                        await e.Message.ModifyEmbedSuppressionAsync(hideEmbeds: true);
-                    }
+                    await TwitterMessageFix(e, twitterFix, jsonReader, httpClient);
                 }
                 else
                 {
@@ -50,6 +37,70 @@ namespace vxtwitterbot.Functions
                 //Sites.TiktokFunc(e);
 
 
+            }
+        }
+
+        private static async Task TwitterMessageFix(MessageCreatedEventArgs e, TwitterFix fix, JSONReader jsonReader, HttpClient httpClient)
+        {
+            DiscordMessage? reply = null;
+            bool posted = false;
+
+            try
+            {
+                string footer = $"\nPosted by {e.Message.Author?.Mention}";
+                var finalMessage = new DiscordMessageBuilder()
+                    .WithContent(fix.Content + footer)
+                    .WithAllowedMentions(Mentions.None);
+
+                if (fix.GifIds.Count > 0)
+                {
+                    // Gifs have to be transcoded first. Show a placeholder, wait, then swap in the link,
+                    // so Discord only looks at the link once the webp file is ready.
+                    var placeholder = new DiscordMessageBuilder()
+                        .WithContent("⏳ Processing gif…" + footer)
+                        .WithAllowedMentions(Mentions.None);
+
+                    reply = await e.Message.RespondAsync(placeholder);
+                    await PrepareGifsAsync(fix, httpClient, jsonReader.EmbedServerUrl);
+                    await reply.ModifyAsync(finalMessage);
+                }
+                else
+                {
+                    reply = await e.Message.RespondAsync(finalMessage);
+                }
+                posted = true;
+
+                await e.Message.ModifyEmbedSuppressionAsync(hideEmbeds: true);
+                await Task.Delay(2000);
+                if (e.Message.Embeds.Any())
+                {
+                    await e.Message.ModifyEmbedSuppressionAsync(hideEmbeds: true);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Twitter fix failed: {ex.GetType().Name}: {ex.Message}");
+
+                if (reply is not null && !posted)
+                {
+                    try { await reply.DeleteAsync(); } catch { }
+                }
+            }
+        }
+
+        /// <summary>Asks the embedserver to finish each gif. Failures are not fatal: the embed falls back to the mp4.</summary>
+        private static async Task PrepareGifsAsync(TwitterFix fix, HttpClient httpClient, string embedServerUrl)
+        {
+            foreach (string id in fix.GifIds)
+            {
+                try
+                {
+                    using var response = await httpClient.GetAsync($"{embedServerUrl}/gif/prepare/{id}");
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Gif prepare failed for {id}: {ex.Message}");
+                }
             }
         }
 
@@ -99,7 +150,7 @@ namespace vxtwitterbot.Functions
                 Console.WriteLine($"Reddit fix failed: {ex.GetType().Name}: {ex.Message}");
 
                 // Don't leave a "Processing video" message hanging if something broke half-way.
-                if (reply != null && !posted)
+                if (reply is not null && !posted)
                 {
                     try { await reply.DeleteAsync(); } catch { }
                 }
