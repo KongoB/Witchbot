@@ -28,6 +28,7 @@ namespace vxTwitterBot
             builder.ConfigureEventHandlers (e =>
             {
                 e.HandleMessageCreated((client, args) => Services.LinkMessageFix(client, args, jsonReader, httpClient));
+                e.HandleMessageUpdated((client, args) => Services.LinkMessageEdited(client, args, jsonReader, httpClient));
                 e.HandleMessageCreated(Services.Utility);
                 e.HandleMessageCreated(Services.DeleteMessage);
             });

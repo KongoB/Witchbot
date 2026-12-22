@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.Mime;
 using DSharpPlus;
 using DSharpPlus.Entities;
@@ -10,62 +11,118 @@ namespace vxtwitterbot.Functions
     public class Services
     {
 
+        // How long after posting we still follow someone's edits, for example when they add "/en" to their link.
+        private static readonly TimeSpan EditWindow = TimeSpan.FromSeconds(30);
+
+        // The messages we are following right now, by message ID. This lives in memory only.
+        private static readonly ConcurrentDictionary<ulong, FollowedMessage> Followed = new();
+
+        private class FollowedMessage
+        {
+            public string Text = "";                             // what the message said when we last looked
+            public DiscordMessage? Reply;                        // our answer, if we gave one
+            public string ReplyContent = "";
+            public readonly SemaphoreSlim Lock = new(1, 1);      // so an edit waits until we're done with the original
+        }
+
         public static async Task LinkMessageFix(DiscordClient sender, MessageCreatedEventArgs e, JSONReader jsonReader, HttpClient httpClient)
         {
-            // Our own replies can contain ordinary links too. Never answer ourselves.
-            if (e.Author.Id == sender.CurrentUser.Id) return;
+            string text = e.Message.Content;
+            if (!ShouldHandle(sender, e.Author, text, jsonReader)) return;
 
-            string message = e.Message.Content;
+            // Follow the message even if we end up not answering: adding "/en" later can change that.
+            var followed = new FollowedMessage();
+            Followed[e.Message.Id] = followed;
+            _ = StopFollowingLaterAsync(e.Message.Id);
 
-            if (jsonReader.FilteredWebsites.Any(item => message.Contains(item)) &&
-                !jsonReader.IgnoredWebsites.Any(item => message.Contains(item)) &&
-                !message.Contains("nofix") &&
-                !jsonReader.IgnoredPeople.Contains(e.Author.Id.ToString()) &&
-                !Links.CheckIfLinkHasBrackets(message))
+            await HandleTextAsync(e.Message, e.Channel, text, followed, jsonReader, httpClient);
+        }
+
+        /// <summary>
+        /// Discord calls this for every edit, but also when a link preview appears or gets hidden.
+        /// HandleTextAsync ignores those, because the text is still the same.
+        /// </summary>
+        public static async Task LinkMessageEdited(DiscordClient sender, MessageUpdatedEventArgs e, JSONReader jsonReader, HttpClient httpClient)
+        {
+            if (!Followed.TryGetValue(e.Message.Id, out FollowedMessage? followed)) return;
+
+            string text = e.Message.Content;
+            if (e.Message.Author is null || !ShouldHandle(sender, e.Message.Author, text, jsonReader)) return;
+
+            await HandleTextAsync(e.Message, e.Channel, text, followed, jsonReader, httpClient);
+        }
+
+        private static async Task StopFollowingLaterAsync(ulong messageId)
+        {
+            await Task.Delay(EditWindow);
+            Followed.TryRemove(messageId, out _);
+        }
+
+        private static bool ShouldHandle(DiscordClient sender, DiscordUser author, string? text, JSONReader jsonReader)
+        {
+            return !string.IsNullOrEmpty(text) &&
+                author.Id != sender.CurrentUser.Id &&   // our own replies can contain ordinary links too: never answer ourselves
+                jsonReader.FilteredWebsites.Any(item => text.Contains(item)) &&
+                !jsonReader.IgnoredWebsites.Any(item => text.Contains(item)) &&
+                !text.Contains("nofix") &&
+                !jsonReader.IgnoredPeople.Contains(author.Id.ToString()) &&
+                !Links.CheckIfLinkHasBrackets(text);
+        }
+
+        private static async Task HandleTextAsync(DiscordMessage message, DiscordChannel channel, string text, FollowedMessage followed, JSONReader jsonReader, HttpClient httpClient)
+        {
+            await followed.Lock.WaitAsync();
+            try
             {
-                await PostFixAsync(e, message, jsonReader, httpClient);
+                if (text == followed.Text) return;   // nothing was really edited
+                followed.Text = text;
+
+                await PostFixAsync(message, channel, text, followed, jsonReader, httpClient);
+            }
+            finally
+            {
+                followed.Lock.Release();
             }
         }
 
-        private static async Task PostFixAsync(MessageCreatedEventArgs e, string message, JSONReader jsonReader, HttpClient httpClient)
+        /// <summary>Answers a message with improved links, or updates our earlier answer after an edit.</summary>
+        private static async Task PostFixAsync(DiscordMessage message, DiscordChannel channel, string text, FollowedMessage followed, JSONReader jsonReader, HttpClient httpClient)
         {
-            DiscordMessage? reply = null;
-            bool posted = false;
-            bool nsfwChannel = e.Channel.IsNSFW || (e.Channel.Parent?.IsNSFW ?? false);
+            DiscordMessage? placeholderReply = null;
+            bool nsfwChannel = channel.IsNSFW || (channel.Parent?.IsNSFW ?? false);
 
             try
             {
-                LinkFix? fix = await Sites.BuildFixAsync(message, httpClient, jsonReader, nsfwChannel);
-                if (fix == null) return;   // nothing we can improve: stay silent
+                LinkFix? fix = await Sites.BuildFixAsync(text, httpClient, jsonReader, nsfwChannel);
+                if (fix == null) return;   // nothing we can improve: stay silent, or leave our earlier answer as it is
 
-                string footer = $"\nPosted by {e.Message.Author?.Mention}";
-                var finalMessage = new DiscordMessageBuilder()
-                    .WithContent(fix.Content + footer)
-                    .WithAllowedMentions(Mentions.None);
+                string footer = $"\nPosted by {message.Author?.Mention}";
+                string content = fix.Content + footer;
+                if (content == followed.ReplyContent) return;   // the edit didn't change any links
 
                 if (fix.PrepareUrls.Count > 0)
                 {
-                    // Gifs, Reddit videos and Instagram videos have to be fetched first. Show a placeholder, wait, then swap in the link,
-                    // so Discord only looks at the link once the file is ready.
-                    var placeholder = new DiscordMessageBuilder()
-                        .WithContent("⏳ Processing…" + footer)
-                        .WithAllowedMentions(Mentions.None);
+                    // Gifs, Reddit videos and Instagram videos have to be fetched first. Show a placeholder, wait, then
+                    // swap in the link, so Discord only looks at the link once the file is ready.
+                    // After an edit our earlier answer is still there, so it simply stays until the new one is ready.
+                    if (followed.Reply is null)
+                        placeholderReply = await message.RespondAsync(WithoutPings("⏳ Processing…" + footer));
 
-                    reply = await e.Message.RespondAsync(placeholder);
                     await Task.WhenAll(fix.PrepareUrls.Select(url => PrepareAsync(url, httpClient)));
-                    await reply.ModifyAsync(finalMessage);
                 }
-                else
-                {
-                    reply = await e.Message.RespondAsync(finalMessage);
-                }
-                posted = true;
 
-                await e.Message.ModifyEmbedSuppressionAsync(hideEmbeds: true);
+                DiscordMessage? existing = followed.Reply ?? placeholderReply;
+                followed.Reply = existing is null
+                    ? await message.RespondAsync(WithoutPings(content))
+                    : await existing.ModifyAsync(WithoutPings(content));
+                followed.ReplyContent = content;
+                placeholderReply = null;   // it now holds the real answer
+
+                await message.ModifyEmbedSuppressionAsync(hideEmbeds: true);
                 await Task.Delay(2000);
-                if (e.Message.Embeds.Any())
+                if (message.Embeds.Any())
                 {
-                    await e.Message.ModifyEmbedSuppressionAsync(hideEmbeds: true);
+                    await message.ModifyEmbedSuppressionAsync(hideEmbeds: true);
                 }
             }
             catch (Exception ex)
@@ -73,12 +130,15 @@ namespace vxtwitterbot.Functions
                 Console.WriteLine($"Link fix failed: {ex.GetType().Name}: {ex.Message}");
 
                 // Don't leave a "Processing" message hanging if something broke half-way.
-                if (reply is not null && !posted)
+                if (placeholderReply is not null)
                 {
-                    try { await reply.DeleteAsync(); } catch { }
+                    try { await placeholderReply.DeleteAsync(); } catch { }
                 }
             }
         }
+
+        private static DiscordMessageBuilder WithoutPings(string content) =>
+            new DiscordMessageBuilder().WithContent(content).WithAllowedMentions(Mentions.None);
 
         /// <summary>
         /// Asks the embedserver to finish one gif or video, and returns once it's ready (or has failed).
