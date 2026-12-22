@@ -102,10 +102,71 @@ namespace embedserver
                 """;
                 return Results.Content(html, "text/html");
             }
-            System.Console.WriteLine($"No video found for {username} and {tweetId}");
+            // Tweets with pictures only. The bot links these only when someone asks for it with a command.
+            if (tweetData.Tweet != null && HasPhoto(tweetData.Tweet))
+                return PhotoLanding(tweetData.Tweet, tweetId, baseUrl);
 
-            return Results.Ok();
+            // Nothing to embed: send people to the tweet itself instead of showing an empty page.
+            System.Console.WriteLine($"No media found for {username} and {tweetId}");
+            return Results.Redirect($"https://x.com/{Uri.EscapeDataString(username)}/status/{Uri.EscapeDataString(tweetId)}");
         }
+
+        /// <summary>The page Discord reads first, for tweets that have pictures but no video.</summary>
+        private static IResult PhotoLanding(Tweet tweet, string tweetId, string baseUrl)
+        {
+            string screenName = tweet.Author?.ScreenName ?? "";
+            string title = $"{tweet.Author?.Name ?? "Unknown user"} (@{screenName})";
+            string tweetUrl = $"https://x.com/{screenName}/status/{tweetId}";
+            string firstPhoto = MediaItems(tweet).First(m => m.Type == "photo").Url ?? "";
+
+            string oembedUrl = $"{baseUrl}/oembed" +
+                $"?text={Uri.EscapeDataString(StatsText(tweet))}" +
+                $"&status={Uri.EscapeDataString(tweetId)}" +
+                $"&author={Uri.EscapeDataString(screenName)}";
+
+            string html = $"""
+                <html>
+                    <head>
+                        <meta name="theme-color" content="#0011ff" />
+                        <meta property="twitter:card" content="summary_large_image" />
+                        <meta property="og:title" content="{TextFormat.Html(title)}" />
+                        <meta property="og:description" content="{TextFormat.Html(tweet.Text ?? "")}" />
+                        <meta property="og:site_name" content="Witchbot - x.com" />
+                        <meta property="og:image" content="{TextFormat.Html(firstPhoto)}" />
+                        <meta property="og:url" content="{tweetUrl}" />
+                        <meta http-equiv="refresh" content="0;url={tweetUrl}" />
+                        <link rel="canonical" href="{tweetUrl}" />
+                        <link rel="alternate" type="application/json+oembed" href="{TextFormat.Html(oembedUrl)}" title="{TextFormat.Html(title)}" />
+                        <link rel="alternate" type="application/activity+json" href="{baseUrl}/users/{screenName}/statuses/{tweetId}" />
+                        <link rel="icon" sizes="32x32" type="image/png" href="{baseUrl}/icon32twitter.png" />
+                    </head>
+                </html>
+                """;
+            return Results.Content(html, "text/html; charset=utf-8");
+        }
+
+        private static string StatsText(Tweet tweet)
+        {
+            var parts = new List<string>();
+            if (tweet.Replies > 0) parts.Add($"💬 {TextFormat.Count(tweet.Replies)}");
+            if (tweet.Retweets > 0) parts.Add($"🔁 {TextFormat.Count(tweet.Retweets)}");
+            if (tweet.Likes > 0) parts.Add($"❤️ {TextFormat.Count(tweet.Likes)}");
+            if (tweet.Views > 0) parts.Add($"👁️ {TextFormat.Count(tweet.Views)}");
+            return string.Join("   ", parts);
+        }
+
+        /// <summary>Every photo, video and gif of the tweet, in the order they were posted.</summary>
+        private static List<Video> MediaItems(Tweet tweet)
+        {
+            var all = tweet.Media?.All ?? new List<Video>();
+            var videos = tweet.Media?.Videos ?? new List<Video>();
+
+            // Older or unusual answers may lack the full list. Then show at least the videos.
+            bool videosMissing = videos.Count > 0 && !all.Any(m => m.Type is "video" or "gif");
+            return videosMissing ? videos : all;
+        }
+
+        private static bool HasPhoto(Tweet tweet) => MediaItems(tweet).Any(m => m.Type == "photo" && !string.IsNullOrEmpty(m.Url));
 
         private static async Task<FxTwitterResponse?> FetchTweetAsync(string username, string tweetId, HttpClient httpClient, MemoryCache cache)
         {
@@ -153,7 +214,7 @@ namespace embedserver
             if (tweetData == null)
             {
                 System.Console.WriteLine("Twitter post data not found");
-                return Results.Json(new { has_video = false });
+                return Results.Json(new { has_video = false, has_photo = false });
             }
 
             var videos = tweetData.Tweet?.Media?.Videos;
@@ -161,7 +222,8 @@ namespace embedserver
 
             var hasVideo = videos != null && videos.Any();
             var isGif = hasVideo && videos!.Any(v => v.Type == "gif");
-            return Results.Json(new { has_video = hasVideo, is_gif = isGif });
+            bool hasPhoto = tweetData.Tweet != null && HasPhoto(tweetData.Tweet);
+            return Results.Json(new { has_video = hasVideo, is_gif = isGif, has_photo = hasPhoto });
         }
 
         public static async Task<IResult> HandleActivityAsync(string username, string tweetId, HttpClient httpClient, MemoryCache cache, string baseUrl)
@@ -170,17 +232,13 @@ namespace embedserver
             if (tweetData?.Tweet == null) return Results.NotFound("not found");
 
             var tweet = tweetData.Tweet;
-            if (tweet.Media?.Videos is not { Count: > 0 }) return Results.NotFound("no video");
+            bool hasVideo = tweet.Media?.Videos is { Count: > 0 };
+            if (!hasVideo && !HasPhoto(tweet)) return Results.NotFound("no media");
 
             string screenName = tweet.Author?.ScreenName ?? "";
             string statusUrl = $"https://x.com/{screenName}/status/{tweetId}";
 
-            var statsParts = new List<string>();
-            if (tweet.Replies > 0) statsParts.Add($"💬 {TextFormat.Count(tweet.Replies)}");
-            if (tweet.Retweets > 0) statsParts.Add($"🔁 {TextFormat.Count(tweet.Retweets)}");
-            if (tweet.Likes > 0) statsParts.Add($"❤️ {TextFormat.Count(tweet.Likes)}");
-            if (tweet.Views > 0) statsParts.Add($"👁️ {TextFormat.Count(tweet.Views)}");
-            string statsText = string.Join("   ", statsParts);
+            string statsText = StatsText(tweet);
 
             string contentHtml = System.Net.WebUtility.HtmlEncode(tweet.Text ?? "").Replace("\n", "<br>");
 
@@ -238,7 +296,7 @@ namespace embedserver
                     emojis = Array.Empty<object>(),
                     fields = Array.Empty<object>()
                 },
-                media_attachments = BuildMedia(tweetId, tweet.Media, baseUrl),
+                media_attachments = BuildMedia(tweetId, tweet, baseUrl),
                 mentions = Array.Empty<object>(),
                 tags = Array.Empty<object>(),
                 emojis = Array.Empty<object>(),
@@ -252,17 +310,11 @@ namespace embedserver
         /// Every photo, video and gif of the tweet, in the order they were posted.
         /// Gifs point at our own /gif route, which serves them as webp; the rest points straight at Twitter.
         /// </summary>
-        private static List<object> BuildMedia(string tweetId, Media media, string baseUrl)
+        private static List<object> BuildMedia(string tweetId, Tweet tweet, string baseUrl)
         {
             var attachments = new List<object>();
-            var videos = media.Videos ?? new List<Video>();
-
-            // Older or unusual answers may lack the full list. Then show at least the videos.
-            bool hasFullList = media.All != null && media.All.Any(m => m.Type is "video" or "gif");
-            var items = hasFullList ? media.All! : videos;
-
             int videoIndex = 0;   // position among the videos and gifs only, because /gif/{id}/{index} counts those
-            foreach (Video item in items)
+            foreach (Video item in MediaItems(tweet))
             {
                 string number = (attachments.Count + 1).ToString();
                 switch (item.Type)

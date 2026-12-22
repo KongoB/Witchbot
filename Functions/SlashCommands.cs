@@ -57,10 +57,10 @@ namespace vxtwitterbot.Functions
                 // In a DM there is no NSFW setting, so only cover NSFW posts in servers.
                 bool nsfwAllowed = context.Interaction.GuildId == null || context.Channel.IsNSFW;
 
-                LinkFix? fix = await Sites.BuildFixAsync(text, tools.HttpClient, tools.Config, nsfwAllowed, onlyFixedLinks: true);
+                LinkFix? fix = await Sites.BuildFixAsync(text, tools.HttpClient, tools.Config, nsfwAllowed, fromCommand: true);
                 if (fix == null)
                 {
-                    await context.EditResponseAsync("I can't improve that one. It may be private or deleted, or a tweet without a video.");
+                    await context.EditResponseAsync("I can't improve that one. It may be private or deleted, or a tweet without pictures or video.");
                     return;
                 }
 

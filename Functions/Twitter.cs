@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 
 namespace vxtwitterbot.Functions
 {
-    /// <summary>The embedserver's answer to "does this tweet have a video or gif?"</summary>
+    /// <summary>The embedserver's answer to "what does this tweet have in it?"</summary>
     public class TweetInfo
     {
         [JsonPropertyName("has_video")]
@@ -11,6 +11,9 @@ namespace vxtwitterbot.Functions
 
         [JsonPropertyName("is_gif")]
         public bool IsGif { get; set; }
+
+        [JsonPropertyName("has_photo")]
+        public bool HasPhoto { get; set; }
     }
 
     public class Twitter
@@ -22,9 +25,9 @@ namespace vxtwitterbot.Functions
 
         /// <summary>
         /// Returns the improved link, or null when this isn't a tweet, or is one we leave alone:
-        /// tweets without video look fine in Discord already.
+        /// tweets without video look fine in Discord already. With includePhotos, tweets with pictures count too.
         /// </summary>
-        public static async Task<FixedLink?> FixLinkAsync(string link, HttpClient httpClient, string baseUrl, string embedServerUrl)
+        public static async Task<FixedLink?> FixLinkAsync(string link, HttpClient httpClient, string baseUrl, string embedServerUrl, bool includePhotos)
         {
             Match match = LinkPattern.Match(link);
             if (!match.Success) return null;
@@ -33,7 +36,7 @@ namespace vxtwitterbot.Functions
             string tweetId = match.Groups[2].Value;
 
             var info = await Links.GetJsonAsync<TweetInfo>(httpClient, $"{embedServerUrl}/check/{username}/{tweetId}");
-            if (info == null || !info.HasVideo) return null;
+            if (info == null || !(info.HasVideo || includePhotos && info.HasPhoto)) return null;
 
             return new FixedLink
             {

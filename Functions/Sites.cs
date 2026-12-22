@@ -11,9 +11,11 @@ namespace vxtwitterbot.Functions
         ///
         /// Discord can only hide the previews of a whole message, not of one link. So as soon as we fix one link,
         /// the reply repeats all the others too, and their previews show up there instead of disappearing.
-        /// Commands can't hide the original's previews, so they use onlyFixedLinks and nothing shows up twice.
+        ///
+        /// fromCommand: someone asked for this with /fix or "Fix embed". Then we also improve tweets that only have
+        /// pictures, and leave out the other links: a command can't hide the original's previews, so they'd show twice.
         /// </summary>
-        public static async Task<LinkFix?> BuildFixAsync(string message, HttpClient httpClient, JSONReader config, bool nsfwChannel, bool onlyFixedLinks = false)
+        public static async Task<LinkFix?> BuildFixAsync(string message, HttpClient httpClient, JSONReader config, bool nsfwChannel, bool fromCommand = false)
         {
             bool spoilered = Links.IsSpoilered(message);
             bool anyFixed = false;
@@ -24,9 +26,9 @@ namespace vxtwitterbot.Functions
 
             foreach (string link in Links.FindLinks(message))
             {
-                FixedLink? fixedLink = await FixLinkAsync(link, httpClient, config);
+                FixedLink? fixedLink = await FixLinkAsync(link, httpClient, config, fromCommand);
                 anyFixed = anyFixed || fixedLink != null;
-                if (fixedLink == null && onlyFixedLinks) continue;
+                if (fixedLink == null && fromCommand) continue;
 
                 string url = fixedLink?.Url ?? link;
                 if (!seen.Add(url)) continue;   // same link twice in one message
@@ -47,9 +49,9 @@ namespace vxtwitterbot.Functions
 
         // To add a site: write a class with its own FixLinkAsync and add it to this chain.
         // "??" means: if the left side gave null, try the right side.
-        private static async Task<FixedLink?> FixLinkAsync(string link, HttpClient httpClient, JSONReader config)
+        private static async Task<FixedLink?> FixLinkAsync(string link, HttpClient httpClient, JSONReader config, bool fromCommand)
         {
-            return await Twitter.FixLinkAsync(link, httpClient, config.BaseUrl, config.EmbedServerUrl)
+            return await Twitter.FixLinkAsync(link, httpClient, config.BaseUrl, config.EmbedServerUrl, includePhotos: fromCommand)
                 ?? await Reddit.FixLinkAsync(link, httpClient, config.BaseUrl, config.EmbedServerUrl)
                 ?? await Instagram.FixLinkAsync(link, httpClient, config.BaseUrl, config.EmbedServerUrl);
         }
