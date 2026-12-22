@@ -23,15 +23,12 @@ namespace embedserver
             {
                 System.Console.WriteLine($"Video found, servicing embed for {username} and {tweetId}");
 
-                var bestFormat = videos[0].Formats?
-                .Where(f => f.Container == "mp4")
-                .OrderByDescending(f => f.Bitrate)
-                .FirstOrDefault();
+                if (videos.Any(v => v.Type == "gif"))
+                    _ = EnsureAllGifsAsync(tweetId, httpClient, cache);
 
-                if (videos[0].Type == "gif")
-                    _ = EnsureGifAsync(tweetId, httpClient, cache);
-
-                string videoUrl = bestFormat?.Url ?? videos[0].Url!;
+                // The plain (fallback) embed can only hold one video, so it gets the first.
+                // The Mastodon-style embed shows all of them, see BuildMedia.
+                string videoUrl = BestVideoUrl(videos[0]);
 
                 string thumbnailUrl = videos[0].ThumbnailUrl ?? "";
                 string authorName = tweetData.Tweet?.Author?.Name ?? "Unknown user";
@@ -49,13 +46,13 @@ namespace embedserver
                 string authorLine = $"{authorName} (@{screenName})";
 
                 var statsParts = new List<string>();
-                if (replies > 0) statsParts.Add($"💬 {FormatCount(replies)}");
-                if (retweets > 0) statsParts.Add($"🔁 {FormatCount(retweets)}");
-                if (likes > 0) statsParts.Add($"❤️ {FormatCount(likes)}");
-                if (views > 0) statsParts.Add($"👁️ {FormatCount(views)}");
+                if (replies > 0) statsParts.Add($"💬 {TextFormat.Count(replies)}");
+                if (retweets > 0) statsParts.Add($"🔁 {TextFormat.Count(retweets)}");
+                if (likes > 0) statsParts.Add($"❤️ {TextFormat.Count(likes)}");
+                if (views > 0) statsParts.Add($"👁️ {TextFormat.Count(views)}");
                 string statsText = string.Join("  ", statsParts);
 
-                string oembedText = tweetText.Trim().Length > 0 ? Truncate(tweetText, 255) : statsText;
+                string oembedText = tweetText.Trim().Length > 0 ? TextFormat.Truncate(tweetText, 255) : statsText;
                 string provider = (tweetText.Trim().Length > 0 && statsText.Length > 0) ? statsText : "";
 
                 string oembedUrl = $"{baseUrl}/oembed" +
@@ -163,7 +160,7 @@ namespace embedserver
 
 
             var hasVideo = videos != null && videos.Any();
-            var isGif = hasVideo && videos![0].Type == "gif";
+            var isGif = hasVideo && videos!.Any(v => v.Type == "gif");
             return Results.Json(new { has_video = hasVideo, is_gif = isGif });
         }
 
@@ -173,23 +170,16 @@ namespace embedserver
             if (tweetData?.Tweet == null) return Results.NotFound("not found");
 
             var tweet = tweetData.Tweet;
-            var video = tweet.Media?.Videos?.FirstOrDefault();
-            if (video == null) return Results.NotFound("no video");
-
-            var bestFormat = video.Formats?
-                .Where(f => f.Container == "mp4")
-                .OrderByDescending(f => f.Bitrate)
-                .FirstOrDefault();
-            string videoUrl = bestFormat?.Url ?? video.Url!;
+            if (tweet.Media?.Videos is not { Count: > 0 }) return Results.NotFound("no video");
 
             string screenName = tweet.Author?.ScreenName ?? "";
             string statusUrl = $"https://x.com/{screenName}/status/{tweetId}";
 
             var statsParts = new List<string>();
-            if (tweet.Replies > 0) statsParts.Add($"💬 {FormatCount(tweet.Replies)}");
-            if (tweet.Retweets > 0) statsParts.Add($"🔁 {FormatCount(tweet.Retweets)}");
-            if (tweet.Likes > 0) statsParts.Add($"❤️ {FormatCount(tweet.Likes)}");
-            if (tweet.Views > 0) statsParts.Add($"👁️ {FormatCount(tweet.Views)}");
+            if (tweet.Replies > 0) statsParts.Add($"💬 {TextFormat.Count(tweet.Replies)}");
+            if (tweet.Retweets > 0) statsParts.Add($"🔁 {TextFormat.Count(tweet.Retweets)}");
+            if (tweet.Likes > 0) statsParts.Add($"❤️ {TextFormat.Count(tweet.Likes)}");
+            if (tweet.Views > 0) statsParts.Add($"👁️ {TextFormat.Count(tweet.Views)}");
             string statsText = string.Join("   ", statsParts);
 
             string contentHtml = System.Net.WebUtility.HtmlEncode(tweet.Text ?? "").Replace("\n", "<br>");
@@ -214,55 +204,6 @@ namespace embedserver
 
             string createdAt = DateTimeOffset.FromUnixTimeSeconds(tweet.CreatedTimestamp)
                 .UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
-
-            bool isGif = video.Type == "gif";
-
-            object attachment;
-
-            if (isGif)
-            {
-                attachment = new
-                {
-                    id = "1",
-                    type = "image",
-                    url = $"{baseUrl}/gif/{tweetId}.webp",
-                    preview_url = (string?)video.ThumbnailUrl,
-                    remote_url = (string?)null,
-                    description = (string?)null,
-                    meta = new
-                    {
-                        original = new
-                        {
-                            width = video.Width,
-                            height = video.Height
-                        }
-                    }
-                };
-            }
-            else
-            {
-                attachment = new
-                {
-                    id = "1",
-                    type = "video",
-                    url = videoUrl,
-                    preview_url = (string?)video.ThumbnailUrl,
-                    remote_url = (string?)null,
-                    preview_remote_url = (string?)null,
-                    text_url = (string?)null,
-                    description = (string?)null,
-                    meta = new
-                    {
-                        original = new
-                        {
-                            width = video.Width,
-                            height = video.Height,
-                            size = $"{video.Width}x{video.Height}",
-                            aspect = (double)video.Width / video.Height
-                        }
-                    }
-                };
-            }
 
             var response = new
             {
@@ -297,7 +238,7 @@ namespace embedserver
                     emojis = Array.Empty<object>(),
                     fields = Array.Empty<object>()
                 },
-                media_attachments = new object[] { attachment },
+                media_attachments = BuildMedia(tweetId, tweet.Media, baseUrl),
                 mentions = Array.Empty<object>(),
                 tags = Array.Empty<object>(),
                 emojis = Array.Empty<object>(),
@@ -306,66 +247,145 @@ namespace embedserver
             };
             return Results.Json(response);
         }
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<Task<bool>>> InFlight = new();
-        private static readonly TimeSpan TranscodeTimeout = TimeSpan.FromSeconds(60);
-
-        private static string GifPath(string tweetId) =>
-            Path.Combine(Path.GetTempPath(), "twittergifs", $"{tweetId}.webp");
 
         /// <summary>
-        /// Makes sure the webp for this tweet exists on disk, transcoding it if needed.
-        /// Returns true when the file is ready. Never throws.
+        /// Every photo, video and gif of the tweet, in the order they were posted.
+        /// Gifs point at our own /gif route, which serves them as webp; the rest points straight at Twitter.
+        /// </summary>
+        private static List<object> BuildMedia(string tweetId, Media media, string baseUrl)
+        {
+            var attachments = new List<object>();
+            var videos = media.Videos ?? new List<Video>();
+
+            // Older or unusual answers may lack the full list. Then show at least the videos.
+            bool hasFullList = media.All != null && media.All.Any(m => m.Type is "video" or "gif");
+            var items = hasFullList ? media.All! : videos;
+
+            int videoIndex = 0;   // position among the videos and gifs only, because /gif/{id}/{index} counts those
+            foreach (Video item in items)
+            {
+                string number = (attachments.Count + 1).ToString();
+                switch (item.Type)
+                {
+                    case "photo":
+                        attachments.Add(MastodonStatus.Attachment(number, "image", item.Url ?? "", item.Url, item.Width, item.Height));
+                        break;
+
+                    case "gif":
+                        attachments.Add(MastodonStatus.Attachment(number, "image", $"{baseUrl}/gif/{tweetId}/{videoIndex}.webp", item.ThumbnailUrl, item.Width, item.Height));
+                        videoIndex++;
+                        break;
+
+                    case "video":
+                    case null:
+                        attachments.Add(MastodonStatus.Attachment(number, "video", BestVideoUrl(item), item.ThumbnailUrl, item.Width, item.Height));
+                        videoIndex++;
+                        break;
+                }
+            }
+
+            return attachments;
+        }
+
+        /// <summary>The highest quality mp4, or the default link when no mp4 is listed.</summary>
+        private static string BestVideoUrl(Video video)
+        {
+            var bestFormat = video.Formats?
+                .Where(f => f.Container == "mp4" && f.Url != null)
+                .OrderByDescending(f => f.Bitrate)
+                .FirstOrDefault();
+
+            return bestFormat?.Url ?? video.Url ?? "";
+        }
+
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<Task<bool>>> InFlight = new();
+        private static readonly TimeSpan TranscodeTimeout = TimeSpan.FromSeconds(60);
+        private static readonly string GifFolder = Path.Combine(Path.GetTempPath(), "twittergifs");
+        private const long MaxGifCacheBytes = 2L * 1024 * 1024 * 1024;   // 2 GB
+
+        /// <summary>
+        /// Makes sure the webp for one gif of this tweet exists on disk, transcoding it if needed.
+        /// Returns its path, or null when it could not be made. Never throws.
         /// If several callers ask for the same gif at once, they all wait for the same single transcode.
         /// </summary>
-        public static async Task<bool> EnsureGifAsync(string tweetId, HttpClient httpClient, MemoryCache cache)
+        private static async Task<string?> EnsureGifAsync(string tweetId, int index, HttpClient httpClient, MemoryCache cache)
         {
-            string webpPath = GifPath(tweetId);
-            if (File.Exists(webpPath)) return true;
+            // The ID becomes part of a file name, so accept digits only.
+            if (tweetId.Length == 0 || !tweetId.All(char.IsAsciiDigit) || index < 0) return null;
 
-            string dir = Path.GetDirectoryName(webpPath)!;
-            Directory.CreateDirectory(dir);
+            string key = $"{tweetId}_{index}";
+            string webpPath = Path.Combine(GifFolder, key + ".webp");
+            if (File.Exists(webpPath))
+            {
+                FileCache.Touch(webpPath);
+                return webpPath;
+            }
+
+            Directory.CreateDirectory(GifFolder);
 
             // Lazy makes sure only one transcode ever starts per gif, even if two requests arrive at the same moment.
-            var transcode = InFlight.GetOrAdd(tweetId,
-                id => new Lazy<Task<bool>>(() => TranscodeAsync(id, httpClient, cache, dir, webpPath)));
+            var transcode = InFlight.GetOrAdd(key,
+                _ => new Lazy<Task<bool>>(() => TranscodeAsync(tweetId, index, httpClient, cache, key, webpPath)));
             try
             {
-                return await transcode.Value;
+                return await transcode.Value ? webpPath : null;
             }
             finally
             {
-                InFlight.TryRemove(tweetId, out _);
+                InFlight.TryRemove(key, out _);
             }
         }
 
-        /// <summary>Called by the bot before it posts a gif link. Answers only once the webp is ready (or failed).</summary>
+        /// <summary>Makes every gif in the tweet, one after the other. True when all of them are ready. Never throws.</summary>
+        private static async Task<bool> EnsureAllGifsAsync(string tweetId, HttpClient httpClient, MemoryCache cache)
+        {
+            try
+            {
+                var tweetData = await FetchTweetAsync("", tweetId, httpClient, cache);
+                var videos = tweetData?.Tweet?.Media?.Videos;
+                if (videos == null) return false;
+
+                bool allReady = true;
+                for (int i = 0; i < videos.Count; i++)
+                {
+                    if (videos[i].Type != "gif") continue;
+                    if (await EnsureGifAsync(tweetId, i, httpClient, cache) == null) allReady = false;
+                }
+                return allReady;
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine($"Preparing gifs for {tweetId} failed: {e.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>Called by the bot before it posts a gif link. Answers only once every webp is ready (or failed).</summary>
         public static async Task<IResult> PrepareGifAsync(string tweetId, HttpClient httpClient, MemoryCache cache)
         {
-            bool ok = await EnsureGifAsync(tweetId, httpClient, cache);
+            bool ok = await EnsureAllGifsAsync(tweetId, httpClient, cache);
             return Results.Json(new { ok });
         }
 
-        public static async Task<IResult> HandleGifAsync(string tweetId, HttpClient httpClient, MemoryCache cache)
+        public static async Task<IResult> HandleGifAsync(string tweetId, int index, HttpClient httpClient, MemoryCache cache)
         {
-            bool ok = await EnsureGifAsync(tweetId, httpClient, cache);
-            if (!ok) return Results.StatusCode(500);
-
-            return Results.File(GifPath(tweetId), "image/webp");
+            string? path = await EnsureGifAsync(tweetId, index, httpClient, cache);
+            return path == null ? Results.NotFound("no gif") : Results.File(path, "image/webp");
         }
 
-        private static async Task<bool> TranscodeAsync(string tweetId, HttpClient httpClient, MemoryCache cache, string dir, string webpPath)
+        private static async Task<bool> TranscodeAsync(string tweetId, int index, HttpClient httpClient, MemoryCache cache, string key, string webpPath)
         {
-            string mp4Path = Path.Combine(dir, $"{tweetId}.mp4");
-            string tempPath = Path.Combine(dir, $"{tweetId}.tmp.webp");
+            string mp4Path = Path.Combine(GifFolder, $"{key}.mp4");
+            string tempPath = Path.Combine(GifFolder, $"{key}.tmp.webp");
             var timer = System.Diagnostics.Stopwatch.StartNew();
 
             try
             {
                 var tweetData = await FetchTweetAsync("", tweetId, httpClient, cache);
-                var video = tweetData?.Tweet?.Media?.Videos?.FirstOrDefault();
-                if (video?.Url == null) return false;
+                var video = tweetData?.Tweet?.Media?.Videos?.ElementAtOrDefault(index);
+                if (video?.Url == null || video.Type != "gif") return false;
 
-                Console.WriteLine($"Transcoding gif for {tweetId}");
+                Console.WriteLine($"Transcoding gif {key}");
 
                 var bytes = await httpClient.GetByteArrayAsync(video.Url);
                 await File.WriteAllBytesAsync(mp4Path, bytes);
@@ -395,24 +415,25 @@ namespace embedserver
                 catch (OperationCanceledException)
                 {
                     proc.Kill(entireProcessTree: true);
-                    Console.WriteLine($"ffmpeg timed out for {tweetId} after {TranscodeTimeout.TotalSeconds}s");
+                    Console.WriteLine($"ffmpeg timed out for {key} after {TranscodeTimeout.TotalSeconds}s");
                     return false;
                 }
 
                 string errors = await stderr;
                 if (proc.ExitCode != 0 || !File.Exists(tempPath))
                 {
-                    Console.WriteLine($"ffmpeg failed for {tweetId}: {errors}");
+                    Console.WriteLine($"ffmpeg failed for {key}: {errors}");
                     return false;
                 }
 
                 File.Move(tempPath, webpPath, overwrite: true);
-                Console.WriteLine($"Transcode complete for {tweetId} in {timer.Elapsed.TotalSeconds:0.0}s");
+                FileCache.Trim(GifFolder, "*.webp", MaxGifCacheBytes, "Twitter gif");
+                Console.WriteLine($"Transcode complete for {key} in {timer.Elapsed.TotalSeconds:0.0}s");
                 return true;
             }
             catch (Exception e)
             {
-                Console.WriteLine($"Gif transcode failed for {tweetId}: {e.Message}");
+                Console.WriteLine($"Gif transcode failed for {key}: {e.Message}");
                 return false;
             }
             finally
@@ -421,13 +442,5 @@ namespace embedserver
                 try { File.Delete(tempPath); } catch { }
             }
         }
-
-        private static string FormatCount(int n) =>
-            n >= 1_000_000 ? (n / 1_000_000.0).ToString("0.#") + "M"
-            : n >= 1_000 ? (n / 1_000.0).ToString("0.#") + "K"
-            : n.ToString();
-
-        private static string Truncate(string s, int max) =>
-             s.Length <= max ? s : s.Substring(0, max - 1) + "…";
     }
 }

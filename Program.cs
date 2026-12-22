@@ -32,6 +32,7 @@ namespace vxTwitterBot
 
             DiscordClient client = builder.Build();
             await client.ConnectAsync();
+            _ = RedditSessionWatcher.RunAsync(client, jsonReader, httpClient);   // runs in the background
             await Task.Delay(-1);
 
         }

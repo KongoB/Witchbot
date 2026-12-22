@@ -2,10 +2,17 @@
   "FilteredWebsites": [
     "https://twitter.com",
     "https://x.com",
+    "https://www.twitter.com",
+    "https://www.x.com",
+    "https://mobile.twitter.com",
+    "https://mobile.x.com",
     "https://reddit.com",
     "https://www.reddit.com",
     "https://new.reddit.com",
     "https://old.reddit.com",
+    "https://redd.it",
+    "https://instagram.com",
+    "https://www.instagram.com",
     "https://pixiv.net",
     "https://www.pixiv.net"
   ],

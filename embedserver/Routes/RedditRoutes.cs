@@ -4,14 +4,22 @@ namespace embedserver
     {
         public static void MapRedditRoutes(this WebApplication app, RedditClient reddit, RedditVideoService videos, string baseUrl)
         {
-            // Temporary: shows how a post was fetched and classified. Remove before going live.
+            // For troubleshooting: shows how a post was fetched and classified. Public on purpose.
             app.MapGet("/reddit/debug/{id}", async (string id) =>
             {
                 RedditPost? post = await reddit.GetPostAsync(id);
                 return post == null ? Results.NotFound("could not fetch post (see server log)") : Results.Json(post);
             });
 
+            // Called by the bot once a day, so it can warn before the Reddit cookie runs out.
+            app.MapGet("/reddit/session", () =>
+            {
+                double? days = (reddit.SessionExpires - DateTimeOffset.UtcNow)?.TotalDays;
+                return Results.Json(new { days_left = days == null ? (int?)null : (int)Math.Floor(days.Value) });
+            });
+
             // Called by the bot (not by Discord) before it posts anything.
+            // nginx blocks info, prepare and session from the internet; the bot reaches them inside Docker.
             // "info" is quick: can we read this post, is it NSFW, does it have a video that needs merging?
             app.MapGet("/reddit/info/{id}", async (string id) =>
             {

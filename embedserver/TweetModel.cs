@@ -54,6 +54,11 @@ namespace embedserver
     {
         [JsonPropertyName("videos")]
         public List<Video>? Videos { get; set; }
+
+        // Every photo, video and gif of the tweet, in the order they were posted.
+        // Photos have the same fields as videos, just without formats and a thumbnail.
+        [JsonPropertyName("all")]
+        public List<Video>? All { get; set; }
     }
 
     public class Video

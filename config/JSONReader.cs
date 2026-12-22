@@ -14,6 +14,9 @@ namespace vxtwitterbot.config
         // for local testing set "EmbedServerUrl": "http://localhost:5031" in config/settings.json.
         public string EmbedServerUrl { get; set; } = "http://embedserver:8080";
 
+        // Optional: your Discord user ID. The bot sends you a DM when the Reddit cookie is about to expire.
+        public string OwnerId { get; set; } = "";
+
 
         public async Task ReadJSON()
         {
@@ -45,6 +48,7 @@ namespace vxtwitterbot.config
                 {
                     this.EmbedServerUrl = data.EmbedServerUrl.TrimEnd('/');
                 }
+                this.OwnerId = data.OwnerId;
             }
         }
 
@@ -74,6 +78,7 @@ namespace vxtwitterbot.config
         public string[] IgnoredPeople { get; set; } = [];
         public string BaseUrl { get; set; } = "";
         public string EmbedServerUrl { get; set; } = "";
+        public string OwnerId { get; set; } = "";
     }
 }
 

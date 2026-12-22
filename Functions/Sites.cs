@@ -1,54 +1,58 @@
-﻿using System.Text.RegularExpressions;
+﻿using vxtwitterbot.config;
 
 namespace vxtwitterbot.Functions
 {
     public class Sites
     {
 
-        public static async Task<TwitterFix?> TwitterFunc(string message, HttpClient httpClient, string baseUrl, string embedServerUrl)
+        /// <summary>
+        /// Goes through a message link by link and asks each site whether it can improve it.
+        /// Returns null when no link can be improved, and then the bot stays silent.
+        ///
+        /// Discord can only hide the previews of a whole message, not of one link. So as soon as we fix one link,
+        /// the reply repeats all the others too, and their previews show up there instead of disappearing.
+        /// </summary>
+        public static async Task<LinkFix?> BuildFixAsync(string message, HttpClient httpClient, JSONReader config, bool nsfwChannel)
         {
+            if (Links.CheckIfLinkHasBrackets(message)) return null;
 
-            if (message.Contains("twitter") || message.Contains("x.com"))
+            bool spoilered = Links.IsSpoilered(message);
+            bool anyFixed = false;
+
+            var fix = new LinkFix();
+            var lines = new List<string>();
+            var seen = new HashSet<string>();
+
+            foreach (string link in Links.FindLinks(message))
             {
-                MatchCollection? filteredLinks = Links.FilterLinkFromMessage(message, "twitter");
+                FixedLink? fixedLink = await FixLinkAsync(link, httpClient, config);
+                anyFixed = anyFixed || fixedLink != null;
 
+                string url = fixedLink?.Url ?? link;
+                if (!seen.Add(url)) continue;   // same link twice in one message
 
-                if (Links.CheckIfLinkHasBrackets(message) || filteredLinks == null || filteredLinks.Count == 0)
-                {
-                    return null;
-                }
+                bool nsfw = fixedLink?.Nsfw ?? false;
+                string line = (spoilered || nsfw && !nsfwChannel) ? $"|| {url} ||" : url;
+                if (nsfw) line = "**NSFW**\n" + line;
+                lines.Add(line);
 
-                TwitterFix? fix = await Links.ProcessTwitterLinks(filteredLinks, httpClient, baseUrl, embedServerUrl);
-
-                if (fix == null || string.IsNullOrEmpty(fix.Content))
-                {
-                    return null;
-                }
-
-                fix.Content = Links.CheckIfSpoilerTag(fix.Content, message);
-
-                return fix;
-
+                if (fixedLink?.PrepareUrl != null) fix.PrepareUrls.Add(fixedLink.PrepareUrl);
             }
-            return null;
+
+            if (!anyFixed) return null;
+
+            fix.Content = string.Join("\n", lines);
+            return fix;
         }
 
-        
-
-        // public static async Task RedditFunc (MessageCreatedEventArgs e, string message)
-        // {
-
-        //     if (message.Contains("reddit"))
-        //     {
-        //         string filteredMessage = Links.FilterLinkFromMessage(message, "reddit");
-        //         string output = Links.RedditLink(filteredMessage);
-
-        //         output = Links.CheckIfSpoilerTag(output, message);
-
-        //         await e.Message.RespondAsync(output);
-                
-        //     }
-        // }
+        // To add a site: write a class with its own FixLinkAsync and add it to this chain.
+        // "??" means: if the left side gave null, try the right side.
+        private static async Task<FixedLink?> FixLinkAsync(string link, HttpClient httpClient, JSONReader config)
+        {
+            return await Twitter.FixLinkAsync(link, httpClient, config.BaseUrl, config.EmbedServerUrl)
+                ?? await Reddit.FixLinkAsync(link, httpClient, config.BaseUrl, config.EmbedServerUrl)
+                ?? await Instagram.FixLinkAsync(link, httpClient, config.BaseUrl, config.EmbedServerUrl);
+        }
 
         // public static async Task TiktokFunc (MessageCreatedEventArgs e, string message)
         // {

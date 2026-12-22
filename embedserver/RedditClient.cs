@@ -60,6 +60,9 @@ namespace embedserver
 
         public bool IsConfigured { get; }
 
+        /// <summary>When the session cookie stops working. Null when there is no cookie or the date can't be read.</summary>
+        public DateTimeOffset? SessionExpires { get; }
+
         public RedditClient(string? session, string? userAgent, MemoryCache cache)
         {
             _cache = cache;
@@ -83,10 +86,37 @@ namespace embedserver
                 _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", userAgent!.Trim());
                 _http.DefaultRequestHeaders.TryAddWithoutValidation("Cookie", cookie);
                 Console.WriteLine($"Reddit: session loaded ({cookie.Length} chars), user agent loaded");
+
+                SessionExpires = ReadExpiry(cookie);
+                Console.WriteLine(SessionExpires is DateTimeOffset expires
+                    ? $"Reddit: session expires {expires:yyyy-MM-dd}"
+                    : "Reddit: could not read the session's expiry date, so there will be no warning before it runs out");
             }
             else
             {
                 Console.WriteLine("Reddit: WARNING - Reddit:Session or Reddit:UserAgent missing, Reddit embeds disabled");
+            }
+        }
+
+        /// <summary>
+        /// The cookie is a JWT: three Base64 pieces separated by dots. The middle piece is JSON, and its
+        /// "exp" field is the expiry time in seconds since 1970. Nothing secret is logged or kept.
+        /// </summary>
+        private static DateTimeOffset? ReadExpiry(string cookie)
+        {
+            try
+            {
+                string[] pieces = cookie.Substring("reddit_session=".Length).Split('.');
+                if (pieces.Length < 2) return null;
+
+                byte[] json = System.Buffers.Text.Base64Url.DecodeFromChars(pieces[1]);
+                using var doc = JsonDocument.Parse(json);
+                double exp = Num(doc.RootElement, "exp");
+                return exp > 0 ? DateTimeOffset.FromUnixTimeSeconds((long)exp) : null;
+            }
+            catch (Exception)
+            {
+                return null;
             }
         }
 

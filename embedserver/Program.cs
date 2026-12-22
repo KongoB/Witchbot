@@ -16,6 +16,7 @@ var cache = new MemoryCache(new MemoryCacheOptions());
 // or from appsettings.Development.json when running locally with dotnet run.
 var reddit = new RedditClient(builder.Configuration["Reddit:Session"], builder.Configuration["Reddit:UserAgent"], cache);
 var redditVideos = new RedditVideoService();
+var instagram = new InstagramClient(builder.Configuration["Instagram:ApiUrl"], cache);
 
 app.Use(async (context, next) =>
 {
@@ -25,7 +26,8 @@ app.Use(async (context, next) =>
 
 app.MapTwitterRoutes (httpClient, cache, baseUrl);
 app.MapRedditRoutes (reddit, redditVideos, baseUrl);
-app.MapMastodonRoutes (httpClient, cache, reddit, baseUrl);
+app.MapInstagramRoutes (instagram, baseUrl);
+app.MapMastodonRoutes (httpClient, cache, reddit, instagram, baseUrl);
 
 
 app.Run();

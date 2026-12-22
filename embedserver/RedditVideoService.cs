@@ -46,7 +46,7 @@ namespace embedserver
             string path = Path.Combine(_dir, post.Id + ".mp4");
             if (File.Exists(path))
             {
-                try { File.SetLastAccessTimeUtc(path, DateTime.UtcNow); } catch { }   // marks it as recently used
+                FileCache.Touch(path);
                 return path;
             }
 
@@ -81,7 +81,7 @@ namespace embedserver
                 {
                     if (await RunFfmpegAsync(post.Id, source!, path))
                     {
-                        TrimCache();
+                        FileCache.Trim(_dir, "*.mp4", MaxCacheBytes, "Reddit video");
                         return true;
                     }
                 }
@@ -156,31 +156,6 @@ namespace embedserver
             finally
             {
                 try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-            }
-        }
-
-        /// <summary>Deletes the least recently used videos until the folder is back under the size limit.</summary>
-        private void TrimCache()
-        {
-            try
-            {
-                var files = new DirectoryInfo(_dir).GetFiles("*.mp4")
-                    .Where(f => !f.Name.EndsWith(".tmp.mp4"))
-                    .OrderBy(f => f.LastAccessTimeUtc)
-                    .ToList();
-
-                long total = files.Sum(f => f.Length);
-                foreach (FileInfo file in files)
-                {
-                    if (total <= MaxCacheBytes) break;
-                    total -= file.Length;
-                    file.Delete();
-                    Console.WriteLine($"Reddit video cache: removed {file.Name}");
-                }
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine($"Reddit video cache cleanup failed: {e.Message}");
             }
         }
     }

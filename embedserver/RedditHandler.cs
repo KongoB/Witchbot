@@ -1,13 +1,9 @@
-using System.Net;
 using System.Text.RegularExpressions;
 
 namespace embedserver
 {
     public static class RedditHandler
     {
-        // Discord collapses "<br><br>"; the invisible hair spaces ( ) keep the blank line.
-        private const string LineBreak = "<br>  ";
-        private const string BlankLine = "<br>  <br>";
         private const string DefaultAvatar = "https://www.redditstatic.com/avatars/defaults/v2/avatar_default_1.png";
         private const int MaxBodyLength = 1000;
         private const int MaxImages = 10;
@@ -32,7 +28,7 @@ namespace embedserver
             // by the time Discord asks for it. "_ =" means: start it, don't wait for it.
             if (RedditVideoService.NeedsMerge(post)) _ = videos.GetOrCreateAsync(post);
 
-            string description = post.Text.Length > 0 ? Truncate(post.Text, 200) : StatsText(post);
+            string description = post.Text.Length > 0 ? TextFormat.Truncate(post.Text, 200) : StatsText(post);
             string image = post.Images.Count > 0 ? post.Images[0].Url : post.ThumbnailUrl ?? DefaultAvatar;
 
             string oembedUrl = $"{baseUrl}/oembed" +
@@ -71,61 +67,19 @@ namespace embedserver
             string? statusId = post == null ? null : RedditId.ToStatusId(post.Id);
             if (post == null || statusId == null) return Results.NotFound("not found");
 
-            string createdAt = DateTimeOffset.FromUnixTimeSeconds(post.CreatedUtc)
-                .UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
-
             // Without "www." so the header reads "@r/sub@reddit.com"; reddit.com redirects to www anyway.
             string accountUrl = post.Permalink.Replace("https://www.reddit.com", "https://reddit.com");
 
-            return Results.Json(new
-            {
-                id = statusId,
-                url = post.Permalink,
-                uri = post.Permalink,
-                created_at = createdAt,
-                edited_at = (string?)null,
-                reblog = (object?)null,
-                in_reply_to_id = (string?)null,
-                in_reply_to_account_id = (string?)null,
-                language = "en",
-                content = BuildContent(post),
-                spoiler_text = "",
-                visibility = "public",
-                application = new { name = "Witchbot", website = (string?)null },
-                media_attachments = BuildMedia(post, baseUrl),
-                account = new
-                {
-                    id = statusId,
-                    display_name = $"u/{post.Author}",
-                    username = post.Subreddit + " ",
-                    acct = post.Subreddit + " ",
-                    url = accountUrl,
-                    uri = accountUrl,
-                    created_at = createdAt,
-                    locked = false,
-                    bot = false,
-                    discoverable = true,
-                    indexable = false,
-                    group = false,
-                    avatar = DefaultAvatar,
-                    avatar_static = DefaultAvatar,
-                    header = "",
-                    header_static = "",
-                    followers_count = 0,
-                    following_count = 0,
-                    statuses_count = 0,
-                    hide_collections = false,
-                    noindex = false,
-                    emojis = Array.Empty<object>(),
-                    roles = Array.Empty<object>(),
-                    fields = Array.Empty<object>()
-                },
-                mentions = Array.Empty<object>(),
-                tags = Array.Empty<object>(),
-                emojis = Array.Empty<object>(),
-                card = (object?)null,
-                poll = (object?)null
-            });
+            return Results.Json(MastodonStatus.Create(
+                id: statusId,
+                url: post.Permalink,
+                createdUtc: post.CreatedUtc,
+                content: BuildContent(post),
+                media: BuildMedia(post, baseUrl),
+                displayName: $"u/{post.Author}",
+                username: post.Subreddit + " ",
+                accountUrl: accountUrl,
+                avatar: DefaultAvatar));
         }
 
         /// <summary>Title in bold, then whatever applies to this post, then the stats line.</summary>
@@ -140,14 +94,14 @@ namespace embedserver
                 parts.Add("<i>This post was removed.</i>");
 
             if (post.LinkUrl != null)
-                parts.Add($"<a href=\"{H(post.LinkUrl)}\">{H(Truncate(post.LinkUrl, 80))}</a>");
+                parts.Add($"<a href=\"{H(post.LinkUrl)}\">{H(TextFormat.Truncate(post.LinkUrl, 80))}</a>");
 
             string body = FormatBody(post.Text);
             if (body.Length > 0) parts.Add(body);
 
             parts.Add($"<b>{H(StatsText(post)).Replace("  ", "&ensp;")}</b>");
 
-            return string.Join(BlankLine, parts);
+            return string.Join(TextFormat.BlankLine, parts);
         }
 
         /// <summary>
@@ -164,7 +118,7 @@ namespace embedserver
                     ? $"{baseUrl}/reddit/video/{post.Id}.mp4"
                     : post.Video.FallbackUrl;
 
-                media.Add(Attachment("1", "video", videoUrl, post.ThumbnailUrl, post.Video.Width, post.Video.Height));
+                media.Add(MastodonStatus.Attachment("1", "video", videoUrl, post.ThumbnailUrl, post.Video.Width, post.Video.Height));
                 return media;
             }
 
@@ -172,40 +126,10 @@ namespace embedserver
             foreach (RedditImage image in post.Images.Take(MaxImages))
             {
                 number++;
-                media.Add(Attachment(number.ToString(), "image", image.Url, image.Url, image.Width, image.Height));
+                media.Add(MastodonStatus.Attachment(number.ToString(), "image", image.Url, image.Url, image.Width, image.Height));
             }
 
             return media;
-        }
-
-        private static object Attachment(string id, string type, string url, string? previewUrl, int width, int height)
-        {
-            if (width <= 0 || height <= 0) { width = 1280; height = 720; }
-
-            // Discord refuses to show media declared larger than 1920px on a side, so declare it at half size.
-            if (width > 1920 || height > 1920) { width /= 2; height /= 2; }
-
-            return new
-            {
-                id,
-                type,
-                url,
-                preview_url = previewUrl,
-                remote_url = (string?)null,
-                preview_remote_url = (string?)null,
-                text_url = (string?)null,
-                description = (string?)null,
-                meta = new
-                {
-                    original = new
-                    {
-                        width,
-                        height,
-                        size = $"{width}x{height}",
-                        aspect = (double)width / height
-                    }
-                }
-            };
         }
 
         private static string FormatBody(string text)
@@ -214,7 +138,7 @@ namespace embedserver
             if (t.Length == 0) return "";
 
             t = Regex.Replace(t, "\n{3,}", "\n\n");
-            t = Truncate(t, MaxBodyLength);
+            t = TextFormat.Truncate(t, MaxBodyLength);
 
             // Encode first so nothing in the post can inject HTML. Everything after this only adds our own tags.
             t = H(t);
@@ -226,24 +150,16 @@ namespace embedserver
             t = Regex.Replace(t, @"\*\*(?!\s)(.+?)(?<!\s)\*\*", "<b>$1</b>");                         // **bold**
             t = Regex.Replace(t, @"(?<![*\w])\*(?![\s*])(.+?)(?<![\s*])\*(?![*\w])", "<i>$1</i>");     // *italic*
 
-            return t.Replace("\n", LineBreak);
+            return t.Replace("\n", TextFormat.LineBreak);
         }
 
         private static string StatsText(RedditPost post)
         {
-            string stats = $"⬆️ {FormatCount(post.Upvotes)}";
-            if (post.Comments > 0) stats += $"  💬 {FormatCount(post.Comments)}";
+            string stats = $"⬆️ {TextFormat.Count(post.Upvotes)}";
+            if (post.Comments > 0) stats += $"  💬 {TextFormat.Count(post.Comments)}";
             return stats;
         }
 
-        private static string H(string s) => WebUtility.HtmlEncode(s);
-
-        private static string FormatCount(int n) =>
-            n >= 1_000_000 ? (n / 1_000_000.0).ToString("0.#") + "M"
-            : n >= 1_000 ? (n / 1_000.0).ToString("0.#") + "K"
-            : n.ToString();
-
-        private static string Truncate(string s, int max) =>
-            s.Length <= max ? s : s.Substring(0, max - 1) + "…";
+        private static string H(string s) => TextFormat.Html(s);
     }
 }
