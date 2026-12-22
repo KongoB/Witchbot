@@ -6,9 +6,9 @@ namespace embedserver
 
     public class TweetHandler
     {
-        public static async Task<IResult> HandleAsync(string username, string tweetId, HttpClient httpClient, MemoryCache cache, string baseUrl)
+        public static async Task<IResult> HandleAsync(string username, string tweetId, HttpClient httpClient, MemoryCache cache, string baseUrl, string language = "")
         {
-            FxTwitterResponse? tweetData = await FetchTweetAsync(username, tweetId, httpClient, cache);
+            FxTwitterResponse? tweetData = await FetchTweetAsync(username, tweetId, httpClient, cache, language);
 
             if (tweetData == null)
             {
@@ -32,7 +32,7 @@ namespace embedserver
 
                 string thumbnailUrl = videos[0].ThumbnailUrl ?? "";
                 string authorName = tweetData.Tweet?.Author?.Name ?? "Unknown user";
-                string tweetText = tweetData.Tweet?.Text ?? "";
+                string tweetText = tweetData.Tweet == null ? "" : PlainText(tweetData.Tweet);
                 string avatarUrl = tweetData.Tweet?.Author?.AvatarUrl ?? "";
                 string screenName = tweetData.Tweet?.Author?.ScreenName ?? "";
                 int width = videos[0].Width;
@@ -95,29 +95,33 @@ namespace embedserver
                                 <link rel="apple-touch-icon" href="{avatarUrlH}" />
                                 <link rel="canonical" href="https://x.com/{screenName}/status/{tweetId}"/>
                                 <link rel="alternate" type="application/json+oembed" href="{oembedUrlH}" title="{authorNameH}" />
-                                <link rel="alternate" type="application/activity+json" href="{baseUrl}/users/{screenName}/statuses/{tweetId}" />
+                                <link rel="alternate" type="application/activity+json" href="{baseUrl}/users/{screenName}/statuses/{StatusId(tweetData.Tweet, tweetId, language)}" />
                                 <link rel="icon" sizes="32x32" type="image/png" href="{baseUrl}/icon32twitter.png" />
                         </head>
                     </html>
                 """;
                 return Results.Content(html, "text/html");
             }
-            // Tweets with pictures only. The bot links these only when someone asks for it with a command.
-            if (tweetData.Tweet != null && HasPhoto(tweetData.Tweet))
-                return PhotoLanding(tweetData.Tweet, tweetId, baseUrl);
+            // Tweets without video. The bot links these only when someone asks for it, with a command or a translation.
+            if (tweetData.Tweet != null && (HasPhoto(tweetData.Tweet) || IsTranslated(tweetData.Tweet)))
+                return SimpleLanding(tweetData.Tweet, tweetId, baseUrl, language);
 
             // Nothing to embed: send people to the tweet itself instead of showing an empty page.
             System.Console.WriteLine($"No media found for {username} and {tweetId}");
             return Results.Redirect($"https://x.com/{Uri.EscapeDataString(username)}/status/{Uri.EscapeDataString(tweetId)}");
         }
 
-        /// <summary>The page Discord reads first, for tweets that have pictures but no video.</summary>
-        private static IResult PhotoLanding(Tweet tweet, string tweetId, string baseUrl)
+        /// <summary>The page Discord reads first, for tweets with pictures or only text.</summary>
+        private static IResult SimpleLanding(Tweet tweet, string tweetId, string baseUrl, string language)
         {
             string screenName = tweet.Author?.ScreenName ?? "";
             string title = $"{tweet.Author?.Name ?? "Unknown user"} (@{screenName})";
             string tweetUrl = $"https://x.com/{screenName}/status/{tweetId}";
-            string firstPhoto = MediaItems(tweet).First(m => m.Type == "photo").Url ?? "";
+            string? firstPhoto = MediaItems(tweet).FirstOrDefault(m => m.Type == "photo")?.Url;
+            string imageTags = firstPhoto == null ? "" : $"""
+                <meta property="twitter:card" content="summary_large_image" />
+                        <meta property="og:image" content="{TextFormat.Html(firstPhoto)}" />
+                """;
 
             string oembedUrl = $"{baseUrl}/oembed" +
                 $"?text={Uri.EscapeDataString(StatsText(tweet))}" +
@@ -128,22 +132,44 @@ namespace embedserver
                 <html>
                     <head>
                         <meta name="theme-color" content="#0011ff" />
-                        <meta property="twitter:card" content="summary_large_image" />
+                        {imageTags}
                         <meta property="og:title" content="{TextFormat.Html(title)}" />
-                        <meta property="og:description" content="{TextFormat.Html(tweet.Text ?? "")}" />
+                        <meta property="og:description" content="{TextFormat.Html(PlainText(tweet))}" />
                         <meta property="og:site_name" content="Witchbot - x.com" />
-                        <meta property="og:image" content="{TextFormat.Html(firstPhoto)}" />
                         <meta property="og:url" content="{tweetUrl}" />
                         <meta http-equiv="refresh" content="0;url={tweetUrl}" />
                         <link rel="canonical" href="{tweetUrl}" />
                         <link rel="alternate" type="application/json+oembed" href="{TextFormat.Html(oembedUrl)}" title="{TextFormat.Html(title)}" />
-                        <link rel="alternate" type="application/activity+json" href="{baseUrl}/users/{screenName}/statuses/{tweetId}" />
+                        <link rel="alternate" type="application/activity+json" href="{baseUrl}/users/{screenName}/statuses/{StatusId(tweet, tweetId, language)}" />
                         <link rel="icon" sizes="32x32" type="image/png" href="{baseUrl}/icon32twitter.png" />
                     </head>
                 </html>
                 """;
             return Results.Content(html, "text/html; charset=utf-8");
         }
+
+        private static bool IsTranslated(Tweet tweet) => !string.IsNullOrWhiteSpace(tweet.Translation?.Text);
+
+        /// <summary>A translated tweet needs an ID that also holds the language, so the status route knows it too.</summary>
+        private static string StatusId(Tweet? tweet, string tweetId, string language) =>
+            tweet != null && language.Length > 0 && IsTranslated(tweet) ? TranslatedTweetId.ToStatusId(tweetId, language) : tweetId;
+
+        /// <summary>"Translated from Japanese", or "" for a tweet in its own words.</summary>
+        private static string TranslationNote(Tweet tweet)
+        {
+            if (!IsTranslated(tweet)) return "";
+
+            string name = tweet.Translation!.SourceLanguageName ?? "";
+            // A language FxTwitter has no name for arrives as "language_xx".
+            if (name.Length == 0 || name.StartsWith("language_")) name = (tweet.Translation.SourceLanguage ?? "").ToUpperInvariant();
+            return name.Length == 0 ? "🌐 Translated" : $"🌐 Translated from {name}";
+        }
+
+        private static string BodyText(Tweet tweet) => (IsTranslated(tweet) ? tweet.Translation!.Text : tweet.Text) ?? "";
+
+        /// <summary>The text for the plain (fallback) embed.</summary>
+        private static string PlainText(Tweet tweet) =>
+            IsTranslated(tweet) ? $"{TranslationNote(tweet)}\n\n{BodyText(tweet)}" : BodyText(tweet);
 
         private static string StatsText(Tweet tweet)
         {
@@ -168,11 +194,12 @@ namespace embedserver
 
         private static bool HasPhoto(Tweet tweet) => MediaItems(tweet).Any(m => m.Type == "photo" && !string.IsNullOrEmpty(m.Url));
 
-        private static async Task<FxTwitterResponse?> FetchTweetAsync(string username, string tweetId, HttpClient httpClient, MemoryCache cache)
+        private static async Task<FxTwitterResponse?> FetchTweetAsync(string username, string tweetId, HttpClient httpClient, MemoryCache cache, string language = "")
         {
             Console.WriteLine($"Request for tweet {tweetId}");
 
-            if (cache.TryGetValue(tweetId, out FxTwitterResponse? cached))
+            string cacheKey = language.Length == 0 ? tweetId : $"{tweetId}/{language}";
+            if (cache.TryGetValue(cacheKey, out FxTwitterResponse? cached))
             {
                 System.Console.WriteLine($"Cache hit for {tweetId}");
                 return cached;
@@ -181,6 +208,7 @@ namespace embedserver
             string apiUrl = string.IsNullOrEmpty(username)
                 ? $"https://api.fxtwitter.com/status/{tweetId}"
                 : $"https://api.fxtwitter.com/{username}/status/{tweetId}";
+            if (language.Length > 0) apiUrl += $"/{language}";   // FxTwitter then adds a translation
 
             Console.WriteLine($"Received request for {apiUrl}");
             var response = await httpClient.GetAsync(apiUrl);
@@ -201,15 +229,15 @@ namespace embedserver
                 return null;
             }
 
-            cache.Set(tweetId, tweetData, TimeSpan.FromMinutes(5));
+            cache.Set(cacheKey, tweetData, TimeSpan.FromMinutes(5));
             System.Console.WriteLine($"Cached {tweetId}");
 
             return tweetData;
         }
 
-        public static async Task<IResult> HasVideo(string username, string tweetId, HttpClient httpClient, MemoryCache cache)
+        public static async Task<IResult> HasVideo(string username, string tweetId, HttpClient httpClient, MemoryCache cache, string language = "")
         {
-            FxTwitterResponse? tweetData = await FetchTweetAsync(username, tweetId, httpClient, cache);
+            FxTwitterResponse? tweetData = await FetchTweetAsync(username, tweetId, httpClient, cache, language);
 
             if (tweetData == null)
             {
@@ -223,31 +251,32 @@ namespace embedserver
             var hasVideo = videos != null && videos.Any();
             var isGif = hasVideo && videos!.Any(v => v.Type == "gif");
             bool hasPhoto = tweetData.Tweet != null && HasPhoto(tweetData.Tweet);
-            return Results.Json(new { has_video = hasVideo, is_gif = isGif, has_photo = hasPhoto });
+            return Results.Json(new { has_video = hasVideo, is_gif = isGif, has_photo = hasPhoto, is_translated = tweetData.Tweet != null && IsTranslated(tweetData.Tweet) });
         }
 
-        public static async Task<IResult> HandleActivityAsync(string username, string tweetId, HttpClient httpClient, MemoryCache cache, string baseUrl)
+        public static async Task<IResult> HandleActivityAsync(string username, string tweetId, HttpClient httpClient, MemoryCache cache, string baseUrl, string language = "")
         {
-            FxTwitterResponse? tweetData = await FetchTweetAsync(username, tweetId, httpClient, cache);
+            FxTwitterResponse? tweetData = await FetchTweetAsync(username, tweetId, httpClient, cache, language);
             if (tweetData?.Tweet == null) return Results.NotFound("not found");
 
             var tweet = tweetData.Tweet;
             bool hasVideo = tweet.Media?.Videos is { Count: > 0 };
-            if (!hasVideo && !HasPhoto(tweet)) return Results.NotFound("no media");
+            if (!hasVideo && !HasPhoto(tweet) && !IsTranslated(tweet)) return Results.NotFound("no media");
 
             string screenName = tweet.Author?.ScreenName ?? "";
             string statusUrl = $"https://x.com/{screenName}/status/{tweetId}";
 
             string statsText = StatsText(tweet);
 
-            string contentHtml = System.Net.WebUtility.HtmlEncode(tweet.Text ?? "").Replace("\n", "<br>");
+            string contentHtml = TextFormat.Html(BodyText(tweet)).Replace("\n", "<br>");
+            if (IsTranslated(tweet)) contentHtml = $"<b>{TextFormat.Html(TranslationNote(tweet))}</b><br><br>{contentHtml}";
 
             var quote = tweet.Quote;
             if (quote != null)
             {
                 string qName = System.Net.WebUtility.HtmlEncode(quote.Author?.Name ?? "Unknown");
                 string qHandle = quote.Author?.ScreenName ?? "";
-                string qText = System.Net.WebUtility.HtmlEncode(quote.Text ?? "").Replace("\n", "<br>");
+                string qText = TextFormat.Html(BodyText(quote)).Replace("\n", "<br>");
                 string qUrl = quote.Url ?? $"https://x.com/{qHandle}";
 
                 contentHtml +=
@@ -265,7 +294,7 @@ namespace embedserver
 
             var response = new
             {
-                id = tweetId,
+                id = StatusId(tweet, tweetId, language),
                 url = statusUrl,
                 uri = statusUrl,
                 created_at = createdAt,
@@ -280,7 +309,7 @@ namespace embedserver
                 application = new { name = "Witch", website = (string?)null },
                 account = new
                 {
-                    id = tweetId,
+                    id = StatusId(tweet, tweetId, language),
                     display_name = tweet.Author?.Name ?? "",
                     username = screenName,
                     acct = screenName,

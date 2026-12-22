@@ -26,7 +26,7 @@ namespace vxtwitterbot.Functions
         [AllowDMUsage]
         public async ValueTask FixMessageAsync(MessageCommandContext context, DiscordMessage message)
         {
-            await FixAsync(context, message.Content);
+            await FixAsync(context, message.Content, message.Author);
         }
 
         /// <summary>/fix link: posts a link of your own with a proper embed.</summary>
@@ -35,12 +35,12 @@ namespace vxtwitterbot.Functions
         [InteractionInstallType(DiscordApplicationIntegrationType.GuildInstall, DiscordApplicationIntegrationType.UserInstall)]
         [InteractionAllowedContexts(DiscordInteractionContextType.Guild, DiscordInteractionContextType.BotDM, DiscordInteractionContextType.PrivateChannel)]
         [AllowDMUsage]
-        public async ValueTask FixLinkAsync(SlashCommandContext context, [Description("The link to fix")] string link)
+        public async ValueTask FixLinkAsync(SlashCommandContext context, [Description("The link to fix. Add /en to a tweet to translate it to English")] string link)
         {
-            await FixAsync(context, link);
+            await FixAsync(context, link, context.User);
         }
 
-        private async Task FixAsync(SlashCommandContext context, string? text)
+        private async Task FixAsync(SlashCommandContext context, string? text, DiscordUser? postedBy)
         {
             try
             {
@@ -65,7 +65,10 @@ namespace vxtwitterbot.Functions
                 }
 
                 await Task.WhenAll(fix.PrepareUrls.Select(url => Services.PrepareAsync(url, tools.HttpClient)));
-                await context.EditResponseAsync(fix.Content);
+
+                // DSharpPlus doesn't notify anyone from command answers unless we ask it to, so this won't ping them.
+                string footer = postedBy == null ? "" : $"\nPosted by {postedBy.Mention}";
+                await context.EditResponseAsync(fix.Content + footer);
             }
             catch (Exception e)
             {

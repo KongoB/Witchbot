@@ -14,6 +14,9 @@ namespace vxtwitterbot.Functions
 
         [JsonPropertyName("has_photo")]
         public bool HasPhoto { get; set; }
+
+        [JsonPropertyName("is_translated")]
+        public bool IsTranslated { get; set; }
     }
 
     public class Twitter
@@ -23,9 +26,14 @@ namespace vxtwitterbot.Functions
             @"^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([^/\s]+)/status/(\d+)",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+        // Two letters at the end of the link ask for a translation: ".../status/123/en".
+        // It also works after the extra bits X adds when you copy a link: ".../status/123?s=20/en".
+        private static readonly Regex LanguagePattern = new(@"/([a-z]{2})/?(?:\?|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
         /// <summary>
         /// Returns the improved link, or null when this isn't a tweet, or is one we leave alone:
         /// tweets without video look fine in Discord already. With includePhotos, tweets with pictures count too.
+        /// When someone adds a language to the link, we embed the translation no matter what the tweet has in it.
         /// </summary>
         public static async Task<FixedLink?> FixLinkAsync(string link, HttpClient httpClient, string baseUrl, string embedServerUrl, bool includePhotos)
         {
@@ -35,12 +43,16 @@ namespace vxtwitterbot.Functions
             string username = match.Groups[1].Value;
             string tweetId = match.Groups[2].Value;
 
-            var info = await Links.GetJsonAsync<TweetInfo>(httpClient, $"{embedServerUrl}/check/{username}/{tweetId}");
-            if (info == null || !(info.HasVideo || includePhotos && info.HasPhoto)) return null;
+            Match languageMatch = LanguagePattern.Match(link, match.Length);
+            string language = languageMatch.Success ? languageMatch.Groups[1].Value.ToLowerInvariant() : "";
+
+            var info = await Links.GetJsonAsync<TweetInfo>(httpClient, $"{embedServerUrl}/check/{username}/{tweetId}?language={language}");
+            if (info == null || !(info.IsTranslated || info.HasVideo || includePhotos && info.HasPhoto)) return null;
 
             return new FixedLink
             {
-                Url = $"{baseUrl}/{username}/status/{tweetId}",
+                // No translation (it's already in that language, say)? Then link the normal version.
+                Url = $"{baseUrl}/{username}/status/{tweetId}" + (info.IsTranslated ? $"/{language}" : ""),
                 PrepareUrl = info.IsGif ? $"{embedServerUrl}/gif/prepare/{tweetId}" : null
             };
         }

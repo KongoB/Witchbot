@@ -54,6 +54,12 @@ namespace embedserver
                 return await InstagramHandler.StatusAsync(instagramCode, instagram, baseUrl);
             }
 
+            if (TranslatedTweetId.TryParse(id, out string tweetId, out string language))
+            {
+                Console.WriteLine($"Status request for tweet {tweetId} in {language}");
+                return await TweetHandler.HandleActivityAsync(username, tweetId, httpClient, cache, baseUrl, language);
+            }
+
             Console.WriteLine($"Status request for tweet {id}");
             return await TweetHandler.HandleActivityAsync(username, id, httpClient, cache, baseUrl);
         }

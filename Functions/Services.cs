@@ -113,7 +113,7 @@ namespace vxtwitterbot.Functions
             {
                 if (e.Message.Content.Contains("help"))
                 {
-                    await e.Message.RespondAsync("You can include \"nofix\" in your message to make me ignore a message\nReply to a message I posted with the word \"delete\" to delete my message (it has to be a reply to your message).");
+                    await e.Message.RespondAsync("You can include \"nofix\" in your message to make me ignore a message\nAdd /en to the end of a Twitter link to translate the tweet to English (other languages work too, like /de)\nReply to a message I posted with the word \"delete\" to delete my message (it has to be a reply to your message).");
                 }
                 else
                 {

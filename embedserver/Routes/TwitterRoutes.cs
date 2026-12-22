@@ -11,9 +11,15 @@ namespace embedserver
                 return await TweetHandler.HandleAsync(username, tweetId, httpClient, cache, baseUrl);
             });
 
-            app.MapGet("/check/{username}/{tweetId}", async (string username, string tweetId) =>
+            // The same tweet translated, for example /bob/status/123/en for English.
+            app.MapGet("/{username}/status/{tweetId}/{language:regex(^[A-Za-z]{{2}}$)}", async (string username, string tweetId, string language) =>
             {
-                return await TweetHandler.HasVideo(username, tweetId, httpClient, cache);
+                return await TweetHandler.HandleAsync(username, tweetId, httpClient, cache, baseUrl, TranslatedTweetId.CleanLanguage(language));
+            });
+
+            app.MapGet("/check/{username}/{tweetId}", async (string username, string tweetId, string? language) =>
+            {
+                return await TweetHandler.HasVideo(username, tweetId, httpClient, cache, TranslatedTweetId.CleanLanguage(language));
             });
 
             app.MapGet("/gif/{tweetId}.webp", async (string tweetId) =>

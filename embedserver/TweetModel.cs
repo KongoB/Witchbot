@@ -36,6 +36,22 @@ namespace embedserver
         public long CreatedTimestamp { get; set; }
         [JsonPropertyName("quote")]
         public Tweet? Quote { get; set; }
+
+        // Only filled in when we asked for a language, and the tweet isn't in that language already.
+        [JsonPropertyName("translation")]
+        public Translation? Translation { get; set; }
+    }
+
+    public class Translation
+    {
+        [JsonPropertyName("text")]
+        public string? Text { get; set; }
+
+        [JsonPropertyName("source_lang")]
+        public string? SourceLanguage { get; set; }           // "ja"
+
+        [JsonPropertyName("source_lang_en")]
+        public string? SourceLanguageName { get; set; }       // "Japanese"
     }
 
     public class Author
