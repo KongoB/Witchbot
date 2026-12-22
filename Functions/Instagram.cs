@@ -8,6 +8,9 @@ namespace vxtwitterbot.Functions
     {
         [JsonPropertyName("ok")]
         public bool Ok { get; set; }
+
+        [JsonPropertyName("needs_download")]
+        public bool NeedsDownload { get; set; }
     }
 
     public class Instagram
@@ -30,7 +33,11 @@ namespace vxtwitterbot.Functions
             var info = await Links.GetJsonAsync<InstagramInfo>(httpClient, $"{embedServerUrl}/instagram/info/{code}");
             if (info == null || !info.Ok) return null;
 
-            return new FixedLink { Url = $"{baseUrl}/{kind}/{code}" };
+            return new FixedLink
+            {
+                Url = $"{baseUrl}/{kind}/{code}",
+                PrepareUrl = info.NeedsDownload ? $"{embedServerUrl}/instagram/prepare/{code}" : null
+            };
         }
     }
 }

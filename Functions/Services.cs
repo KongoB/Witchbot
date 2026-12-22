@@ -44,7 +44,7 @@ namespace vxtwitterbot.Functions
 
                 if (fix.PrepareUrls.Count > 0)
                 {
-                    // Gifs and Reddit videos have to be built first. Show a placeholder, wait, then swap in the link,
+                    // Gifs, Reddit videos and Instagram videos have to be fetched first. Show a placeholder, wait, then swap in the link,
                     // so Discord only looks at the link once the file is ready.
                     var placeholder = new DiscordMessageBuilder()
                         .WithContent("⏳ Processing…" + footer)

@@ -115,7 +115,7 @@ namespace vxtwitterbot.Functions
     {
         public string Url { get; set; } = "";          // the link on our own domain
         public bool Nsfw { get; set; }
-        public string? PrepareUrl { get; set; }        // set when the embedserver still has to build a gif or video
+        public string? PrepareUrl { get; set; }        // set when the embedserver still has to build or download something
     }
 
     /// <summary>What the bot should post for a whole message.</summary>

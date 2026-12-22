@@ -17,6 +17,7 @@ var cache = new MemoryCache(new MemoryCacheOptions());
 var reddit = new RedditClient(builder.Configuration["Reddit:Session"], builder.Configuration["Reddit:UserAgent"], cache);
 var redditVideos = new RedditVideoService();
 var instagram = new InstagramClient(builder.Configuration["Instagram:ApiUrl"], cache);
+var instagramVideos = new InstagramVideoService();
 
 app.Use(async (context, next) =>
 {
@@ -26,7 +27,7 @@ app.Use(async (context, next) =>
 
 app.MapTwitterRoutes (httpClient, cache, baseUrl);
 app.MapRedditRoutes (reddit, redditVideos, baseUrl);
-app.MapInstagramRoutes (instagram, baseUrl);
+app.MapInstagramRoutes (instagram, instagramVideos, baseUrl);
 app.MapMastodonRoutes (httpClient, cache, reddit, instagram, baseUrl);
 
 

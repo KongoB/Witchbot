@@ -5,7 +5,7 @@ namespace embedserver
     public static class InstagramHandler
     {
         private const int MaxTextLength = 1000;
-        private const int MaxMedia = 10;
+        public const int MaxMedia = 10;
 
         /// <summary>
         /// The page Discord's crawler fetches first. It carries plain OG tags (the fallback embed)
@@ -96,18 +96,30 @@ namespace embedserver
         }
 
         /// <summary>
-        /// Sends Discord on to the actual photo or video. Instagram's own links stop working after a while,
-        /// so we give Discord this address, which looks up a fresh link whenever it is needed.
-        /// For a video, ".jpg" gives its preview picture and ".mp4" the video.
+        /// A photo, or the preview picture of a video. Instagram's own links stop working after a while, so we give
+        /// Discord this address, which sends it on to a fresh link whenever it is needed.
         /// </summary>
-        public static async Task<IResult> MediaAsync(string code, int number, bool wantsVideo, InstagramClient instagram)
+        public static async Task<IResult> PictureAsync(string code, int number, InstagramClient instagram)
         {
             InstagramPost? post = await instagram.GetPostAsync(code);
             InstagramMedia? item = post?.Items.ElementAtOrDefault(number - 1);
-            if (item == null || wantsVideo && !item.IsVideo) return Results.NotFound("no such media");
 
-            string? url = item.IsVideo && !wantsVideo ? item.ThumbnailUrl : item.Url;
+            string? url = item == null ? null : item.IsVideo ? item.ThumbnailUrl : item.Url;
             return InstagramClient.IsInstagramFile(url) ? Results.Redirect(url!) : Results.NotFound("no such media");
+        }
+
+        /// <summary>The video itself, served from our own disk so Discord can play it.</summary>
+        public static async Task<IResult> VideoAsync(string code, int number, InstagramClient instagram, InstagramVideoService videos)
+        {
+            InstagramPost? post = await instagram.GetPostAsync(code);
+            InstagramMedia? item = post?.Items.ElementAtOrDefault(number - 1);
+            if (item == null || !item.IsVideo) return Results.NotFound("no such video");
+
+            string? path = await videos.GetOrCreateAsync(post!, number);
+            if (path == null) return Results.Redirect(item.Url!);   // better than nothing: a browser can still play it
+
+            // enableRangeProcessing lets the player ask for parts of the file, which is how playing and seeking work.
+            return Results.File(path, "video/mp4", enableRangeProcessing: true);
         }
 
         private static string MediaUrl(string baseUrl, string code, int number, string extension) =>
