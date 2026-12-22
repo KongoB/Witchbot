@@ -1,1 +1,76 @@
-﻿
+using System.ComponentModel;
+using DSharpPlus.Commands;
+using DSharpPlus.Commands.Processors.MessageCommands;
+using DSharpPlus.Commands.Processors.SlashCommands;
+using DSharpPlus.Commands.Processors.SlashCommands.Metadata;
+using DSharpPlus.Commands.Trees.Metadata;
+using DSharpPlus.Entities;
+using vxtwitterbot.config;
+
+namespace vxtwitterbot.Functions
+{
+    /// <summary>The things our commands need. DSharpPlus hands this to FixCommands whenever someone uses a command.</summary>
+    public record FixTools(JSONReader Config, HttpClient HttpClient);
+
+    /// <summary>
+    /// Commands for places where the bot can't read messages by itself, such as your DMs with a friend.
+    /// "UserInstall" lets people add the bot to their own account, and "PrivateChannel" means DMs and group DMs.
+    /// </summary>
+    public class FixCommands(FixTools tools)
+    {
+        /// <summary>Right-click a message (or hold it on a phone) -> Apps -> Fix embed.</summary>
+        [Command("fix_embed"), DisplayName("Fix embed")]
+        [SlashCommandTypes(DiscordApplicationCommandType.MessageContextMenu)]
+        [InteractionInstallType(DiscordApplicationIntegrationType.GuildInstall, DiscordApplicationIntegrationType.UserInstall)]
+        [InteractionAllowedContexts(DiscordInteractionContextType.Guild, DiscordInteractionContextType.BotDM, DiscordInteractionContextType.PrivateChannel)]
+        [AllowDMUsage]
+        public async ValueTask FixMessageAsync(MessageCommandContext context, DiscordMessage message)
+        {
+            await FixAsync(context, message.Content);
+        }
+
+        /// <summary>/fix link: posts a link of your own with a proper embed.</summary>
+        [Command("fix"), Description("Posts a Twitter, Reddit or Instagram link with a proper embed")]
+        [SlashCommandTypes(DiscordApplicationCommandType.SlashCommand)]
+        [InteractionInstallType(DiscordApplicationIntegrationType.GuildInstall, DiscordApplicationIntegrationType.UserInstall)]
+        [InteractionAllowedContexts(DiscordInteractionContextType.Guild, DiscordInteractionContextType.BotDM, DiscordInteractionContextType.PrivateChannel)]
+        [AllowDMUsage]
+        public async ValueTask FixLinkAsync(SlashCommandContext context, [Description("The link to fix")] string link)
+        {
+            await FixAsync(context, link);
+        }
+
+        private async Task FixAsync(SlashCommandContext context, string? text)
+        {
+            try
+            {
+                // "ephemeral" means only the person who used the command sees the answer.
+                if (string.IsNullOrEmpty(text) || !tools.Config.FilteredWebsites.Any(site => text.Contains(site)))
+                {
+                    await context.RespondAsync("I don't see a Twitter, Reddit or Instagram link in there.", ephemeral: true);
+                    return;
+                }
+
+                // Discord wants an answer within 3 seconds. This shows "Witchbot is thinking..." and buys us 15 minutes.
+                await context.DeferResponseAsync();
+
+                // In a DM there is no NSFW setting, so only cover NSFW posts in servers.
+                bool nsfwAllowed = context.Interaction.GuildId == null || context.Channel.IsNSFW;
+
+                LinkFix? fix = await Sites.BuildFixAsync(text, tools.HttpClient, tools.Config, nsfwAllowed, onlyFixedLinks: true);
+                if (fix == null)
+                {
+                    await context.EditResponseAsync("I can't improve that one. It may be private or deleted, or a tweet without a video.");
+                    return;
+                }
+
+                await Task.WhenAll(fix.PrepareUrls.Select(url => Services.PrepareAsync(url, tools.HttpClient)));
+                await context.EditResponseAsync(fix.Content);
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine($"Fix command failed: {e.GetType().Name}: {e.Message}");
+            }
+        }
+    }
+}

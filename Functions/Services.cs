@@ -20,7 +20,8 @@ namespace vxtwitterbot.Functions
             if (jsonReader.FilteredWebsites.Any(item => message.Contains(item)) &&
                 !jsonReader.IgnoredWebsites.Any(item => message.Contains(item)) &&
                 !message.Contains("nofix") &&
-                !jsonReader.IgnoredPeople.Contains(e.Author.Id.ToString()))
+                !jsonReader.IgnoredPeople.Contains(e.Author.Id.ToString()) &&
+                !Links.CheckIfLinkHasBrackets(message))
             {
                 await PostFixAsync(e, message, jsonReader, httpClient);
             }
@@ -83,7 +84,7 @@ namespace vxtwitterbot.Functions
         /// Asks the embedserver to finish one gif or video, and returns once it's ready (or has failed).
         /// Failures are not fatal: we post the link anyway.
         /// </summary>
-        private static async Task PrepareAsync(string url, HttpClient httpClient)
+        public static async Task PrepareAsync(string url, HttpClient httpClient)
         {
             try
             {

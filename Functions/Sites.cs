@@ -11,11 +11,10 @@ namespace vxtwitterbot.Functions
         ///
         /// Discord can only hide the previews of a whole message, not of one link. So as soon as we fix one link,
         /// the reply repeats all the others too, and their previews show up there instead of disappearing.
+        /// Commands can't hide the original's previews, so they use onlyFixedLinks and nothing shows up twice.
         /// </summary>
-        public static async Task<LinkFix?> BuildFixAsync(string message, HttpClient httpClient, JSONReader config, bool nsfwChannel)
+        public static async Task<LinkFix?> BuildFixAsync(string message, HttpClient httpClient, JSONReader config, bool nsfwChannel, bool onlyFixedLinks = false)
         {
-            if (Links.CheckIfLinkHasBrackets(message)) return null;
-
             bool spoilered = Links.IsSpoilered(message);
             bool anyFixed = false;
 
@@ -27,6 +26,7 @@ namespace vxtwitterbot.Functions
             {
                 FixedLink? fixedLink = await FixLinkAsync(link, httpClient, config);
                 anyFixed = anyFixed || fixedLink != null;
+                if (fixedLink == null && onlyFixedLinks) continue;
 
                 string url = fixedLink?.Url ?? link;
                 if (!seen.Add(url)) continue;   // same link twice in one message
