@@ -60,7 +60,7 @@ namespace vxtwitterbot.Functions
                 LinkFix? fix = await Sites.BuildFixAsync(text, tools.HttpClient, tools.Config, nsfwAllowed, fromCommand: true);
                 if (fix == null)
                 {
-                    await context.EditResponseAsync("I can't improve that one. It may be private or deleted, or a tweet without pictures or video.");
+                    await context.EditResponseAsync("I can't improve that one. It may be private or deleted, or a tweet with nothing but text.");
                     return;
                 }
 

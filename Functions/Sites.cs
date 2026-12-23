@@ -13,7 +13,7 @@ namespace vxtwitterbot.Functions
         /// the reply repeats all the others too, and their previews show up there instead of disappearing.
         ///
         /// fromCommand: someone asked for this with /fix or "Fix embed". Then we also improve tweets that only have
-        /// pictures, and leave out the other links: a command can't hide the original's previews, so they'd show twice.
+        /// pictures or quote another tweet, and leave out the other links: a command can't hide the original's previews, so they'd show twice.
         /// </summary>
         public static async Task<LinkFix?> BuildFixAsync(string message, HttpClient httpClient, JSONReader config, bool nsfwChannel, bool fromCommand = false)
         {
@@ -51,7 +51,7 @@ namespace vxtwitterbot.Functions
         // "??" means: if the left side gave null, try the right side.
         private static async Task<FixedLink?> FixLinkAsync(string link, HttpClient httpClient, JSONReader config, bool fromCommand)
         {
-            return await Twitter.FixLinkAsync(link, httpClient, config.BaseUrl, config.EmbedServerUrl, includePhotos: fromCommand)
+            return await Twitter.FixLinkAsync(link, httpClient, config.BaseUrl, config.EmbedServerUrl, fromCommand)
                 ?? await Reddit.FixLinkAsync(link, httpClient, config.BaseUrl, config.EmbedServerUrl)
                 ?? await Instagram.FixLinkAsync(link, httpClient, config.BaseUrl, config.EmbedServerUrl);
         }

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace embedserver
@@ -16,7 +17,7 @@ namespace embedserver
                 return Results.NotFound("not found");
             }
 
-            var videos = tweetData.Tweet?.Media?.Videos;
+            var videos = tweetData.Tweet == null ? null : MediaSource(tweetData.Tweet).Media?.Videos;
 
             //Handle videos
             if (videos != null && videos.Any())
@@ -103,7 +104,7 @@ namespace embedserver
                 return Results.Content(html, "text/html");
             }
             // Tweets without video. The bot links these only when someone asks for it, with a command or a translation.
-            if (tweetData.Tweet != null && (HasPhoto(tweetData.Tweet) || IsTranslated(tweetData.Tweet)))
+            if (tweetData.Tweet != null && HasSomethingToShow(tweetData.Tweet))
                 return SimpleLanding(tweetData.Tweet, tweetId, baseUrl, language);
 
             // Nothing to embed: send people to the tweet itself instead of showing an empty page.
@@ -111,13 +112,13 @@ namespace embedserver
             return Results.Redirect($"https://x.com/{Uri.EscapeDataString(username)}/status/{Uri.EscapeDataString(tweetId)}");
         }
 
-        /// <summary>The page Discord reads first, for tweets with pictures or only text.</summary>
+        /// <summary>The page Discord reads first, for tweets with pictures, a quoted tweet or only text.</summary>
         private static IResult SimpleLanding(Tweet tweet, string tweetId, string baseUrl, string language)
         {
             string screenName = tweet.Author?.ScreenName ?? "";
             string title = $"{tweet.Author?.Name ?? "Unknown user"} (@{screenName})";
             string tweetUrl = $"https://x.com/{screenName}/status/{tweetId}";
-            string? firstPhoto = MediaItems(tweet).FirstOrDefault(m => m.Type == "photo")?.Url;
+            string? firstPhoto = MediaItems(MediaSource(tweet)).FirstOrDefault(m => m.Type == "photo")?.Url;
             string imageTags = firstPhoto == null ? "" : $"""
                 <meta property="twitter:card" content="summary_large_image" />
                         <meta property="og:image" content="{TextFormat.Html(firstPhoto)}" />
@@ -150,9 +151,12 @@ namespace embedserver
 
         private static bool IsTranslated(Tweet tweet) => !string.IsNullOrWhiteSpace(tweet.Translation?.Text);
 
+        /// <summary>True when the tweet or the tweet it quotes was translated.</summary>
+        private static bool HasTranslation(Tweet tweet) => IsTranslated(tweet) || tweet.Quote != null && IsTranslated(tweet.Quote);
+
         /// <summary>A translated tweet needs an ID that also holds the language, so the status route knows it too.</summary>
         private static string StatusId(Tweet? tweet, string tweetId, string language) =>
-            tweet != null && language.Length > 0 && IsTranslated(tweet) ? TranslatedTweetId.ToStatusId(tweetId, language) : tweetId;
+            tweet != null && language.Length > 0 && HasTranslation(tweet) ? TranslatedTweetId.ToStatusId(tweetId, language) : tweetId;
 
         /// <summary>"Translated from Japanese", or "" for a tweet in its own words.</summary>
         private static string TranslationNote(Tweet tweet)
@@ -191,6 +195,29 @@ namespace embedserver
             bool videosMissing = videos.Count > 0 && !all.Any(m => m.Type is "video" or "gif");
             return videosMissing ? videos : all;
         }
+
+        /// <summary>
+        /// The tweet whose pictures and videos we show: the tweet itself, or the tweet it quotes when it has none of its own.
+        /// </summary>
+        private static Tweet MediaSource(Tweet tweet)
+        {
+            bool useQuote = MediaItems(tweet).Count == 0 && tweet.Quote != null && MediaItems(tweet.Quote).Count > 0;
+            return useQuote ? tweet.Quote! : tweet;
+        }
+
+        /// <summary>The ID that belongs to MediaSource. Our gif links need it, because gifs are stored per tweet.</summary>
+        private static string MediaSourceId(Tweet tweet, string tweetId)
+        {
+            Tweet source = MediaSource(tweet);
+            if (source == tweet) return tweetId;
+
+            Match match = Regex.Match(source.Url ?? "", @"/status/(\d+)");   // https://x.com/name/status/123
+            return match.Success ? match.Groups[1].Value : tweetId;
+        }
+
+        /// <summary>False for a tweet that is nothing but its own text: Discord already shows those fine.</summary>
+        private static bool HasSomethingToShow(Tweet tweet) =>
+            MediaItems(tweet).Count > 0 || tweet.Quote != null || IsTranslated(tweet);
 
         private static bool HasPhoto(Tweet tweet) => MediaItems(tweet).Any(m => m.Type == "photo" && !string.IsNullOrEmpty(m.Url));
 
@@ -249,9 +276,19 @@ namespace embedserver
 
 
             var hasVideo = videos != null && videos.Any();
-            var isGif = hasVideo && videos!.Any(v => v.Type == "gif");
-            bool hasPhoto = tweetData.Tweet != null && HasPhoto(tweetData.Tweet);
-            return Results.Json(new { has_video = hasVideo, is_gif = isGif, has_photo = hasPhoto, is_translated = tweetData.Tweet != null && IsTranslated(tweetData.Tweet) });
+            Tweet? tweet = tweetData.Tweet;
+
+            // has_video and has_photo are about the tweet itself. is_gif also counts a gif in the quoted tweet,
+            // because the bot has to wait for that one just the same.
+            bool isGif = tweet != null && MediaItems(MediaSource(tweet)).Any(m => m.Type == "gif");
+            return Results.Json(new
+            {
+                has_video = hasVideo,
+                is_gif = isGif,
+                has_photo = tweet != null && HasPhoto(tweet),
+                has_quote = tweet?.Quote != null,
+                is_translated = tweet != null && HasTranslation(tweet)
+            });
         }
 
         public static async Task<IResult> HandleActivityAsync(string username, string tweetId, HttpClient httpClient, MemoryCache cache, string baseUrl, string language = "")
@@ -260,8 +297,7 @@ namespace embedserver
             if (tweetData?.Tweet == null) return Results.NotFound("not found");
 
             var tweet = tweetData.Tweet;
-            bool hasVideo = tweet.Media?.Videos is { Count: > 0 };
-            if (!hasVideo && !HasPhoto(tweet) && !IsTranslated(tweet)) return Results.NotFound("no media");
+            if (!HasSomethingToShow(tweet)) return Results.NotFound("no media");
 
             string screenName = tweet.Author?.ScreenName ?? "";
             string statusUrl = $"https://x.com/{screenName}/status/{tweetId}";
@@ -277,6 +313,7 @@ namespace embedserver
                 string qName = System.Net.WebUtility.HtmlEncode(quote.Author?.Name ?? "Unknown");
                 string qHandle = quote.Author?.ScreenName ?? "";
                 string qText = TextFormat.Html(BodyText(quote)).Replace("\n", "<br>");
+                if (IsTranslated(quote)) qText = $"<b>{TextFormat.Html(TranslationNote(quote))}</b><br>{qText}";
                 string qUrl = quote.Url ?? $"https://x.com/{qHandle}";
 
                 contentHtml +=
@@ -325,7 +362,7 @@ namespace embedserver
                     emojis = Array.Empty<object>(),
                     fields = Array.Empty<object>()
                 },
-                media_attachments = BuildMedia(tweetId, tweet, baseUrl),
+                media_attachments = BuildMedia(MediaSourceId(tweet, tweetId), MediaSource(tweet), baseUrl),
                 mentions = Array.Empty<object>(),
                 tags = Array.Empty<object>(),
                 emojis = Array.Empty<object>(),
@@ -423,7 +460,11 @@ namespace embedserver
             try
             {
                 var tweetData = await FetchTweetAsync("", tweetId, httpClient, cache);
-                var videos = tweetData?.Tweet?.Media?.Videos;
+                if (tweetData?.Tweet == null) return false;
+
+                // The gifs can belong to the quoted tweet. They're stored under that tweet's own ID.
+                tweetId = MediaSourceId(tweetData.Tweet, tweetId);
+                var videos = MediaSource(tweetData.Tweet).Media?.Videos;
                 if (videos == null) return false;
 
                 bool allReady = true;
