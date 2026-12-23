@@ -18,7 +18,10 @@ namespace vxtwitterbot.Functions
     /// </summary>
     public class FixCommands(FixTools tools)
     {
-        /// <summary>Right-click a message (or hold it on a phone) -> Apps -> Fix embed.</summary>
+        /// <summary>
+        /// Right-click a message (or hold it on a phone) -> Apps -> Fix embed.
+        /// On your own message this also hides the original preview. Other people's messages stay as they are.
+        /// </summary>
         [Command("fix_embed"), DisplayName("Fix embed")]
         [SlashCommandTypes(DiscordApplicationCommandType.MessageContextMenu)]
         [InteractionInstallType(DiscordApplicationIntegrationType.GuildInstall, DiscordApplicationIntegrationType.UserInstall)]
@@ -26,7 +29,7 @@ namespace vxtwitterbot.Functions
         [AllowDMUsage]
         public async ValueTask FixMessageAsync(MessageCommandContext context, DiscordMessage message)
         {
-            await FixAsync(context, message.Content, message.Author);
+            await FixAsync(context, message.Content, message.Author, message);
         }
 
         /// <summary>/fix link: posts a link of your own with a proper embed.</summary>
@@ -40,7 +43,7 @@ namespace vxtwitterbot.Functions
             await FixAsync(context, link, context.User);
         }
 
-        private async Task FixAsync(SlashCommandContext context, string? text, DiscordUser? postedBy)
+        private async Task FixAsync(SlashCommandContext context, string? text, DiscordUser? postedBy, DiscordMessage? original = null)
         {
             try
             {
@@ -60,19 +63,43 @@ namespace vxtwitterbot.Functions
                 LinkFix? fix = await Sites.BuildFixAsync(text, tools.HttpClient, tools.Config, nsfwAllowed, fromCommand: true);
                 if (fix == null)
                 {
-                    await context.EditResponseAsync("I can't improve that one. It may be private or deleted, or a tweet with nothing but text.");
+                    await context.EditResponseAsync("I couldn't open that link. It may be private or deleted.");
                     return;
                 }
 
                 await Task.WhenAll(fix.PrepareUrls.Select(url => Services.PrepareAsync(url, tools.HttpClient)));
 
+                bool hidden = original != null && await TryHidePreviewsAsync(context, original);
+                string content = hidden ? fix.Content : fix.FixedLinksOnly;
+
                 // DSharpPlus doesn't notify anyone from command answers unless we ask it to, so this won't ping them.
                 string footer = postedBy == null ? "" : $"\nPosted by {postedBy.Mention}";
-                await context.EditResponseAsync(fix.Content + footer);
+                await context.EditResponseAsync(content + footer);
             }
             catch (Exception e)
             {
                 Console.WriteLine($"Fix command failed: {e.GetType().Name}: {e.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Hides the previews of the original message, but only when its own author asked for the fix.
+        /// Returns false when they stay visible. In DMs that is always so: Discord doesn't let a bot change messages there.
+        /// </summary>
+        private static async Task<bool> TryHidePreviewsAsync(SlashCommandContext context, DiscordMessage original)
+        {
+            if (original.Author?.Id != context.User.Id || context.Interaction.GuildId == null) return false;
+
+            try
+            {
+                await original.ModifyEmbedSuppressionAsync(hideEmbeds: true);
+                return true;
+            }
+            catch (Exception e)
+            {
+                // The bot isn't in this server, or isn't allowed to manage messages here.
+                Console.WriteLine($"Could not hide the original preview: {e.GetType().Name}: {e.Message}");
+                return false;
             }
         }
     }

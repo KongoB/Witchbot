@@ -6,17 +6,14 @@ namespace vxtwitterbot.Functions
     /// <summary>The embedserver's answer to "what does this tweet have in it?"</summary>
     public class TweetInfo
     {
+        [JsonPropertyName("found")]
+        public bool Found { get; set; }
+
         [JsonPropertyName("has_video")]
         public bool HasVideo { get; set; }
 
         [JsonPropertyName("is_gif")]
         public bool IsGif { get; set; }
-
-        [JsonPropertyName("has_photo")]
-        public bool HasPhoto { get; set; }
-
-        [JsonPropertyName("has_quote")]
-        public bool HasQuote { get; set; }
 
         [JsonPropertyName("is_translated")]
         public bool IsTranslated { get; set; }
@@ -35,8 +32,7 @@ namespace vxtwitterbot.Functions
 
         /// <summary>
         /// Returns the improved link, or null when this isn't a tweet, or is one we leave alone:
-        /// tweets without video look fine in Discord already. With fromCommand, tweets with pictures
-        /// or a quoted tweet count too.
+        /// tweets without video look fine in Discord already. With fromCommand someone asked for it, so then every tweet we can find is fine.
         /// When someone adds a language to the link, we embed the translation no matter what the tweet has in it.
         /// </summary>
         public static async Task<FixedLink?> FixLinkAsync(string link, HttpClient httpClient, string baseUrl, string embedServerUrl, bool fromCommand)
@@ -51,7 +47,7 @@ namespace vxtwitterbot.Functions
             string language = languageMatch.Success ? languageMatch.Groups[1].Value.ToLowerInvariant() : "";
 
             var info = await Links.GetJsonAsync<TweetInfo>(httpClient, $"{embedServerUrl}/check/{username}/{tweetId}?language={language}");
-            if (info == null || !(info.IsTranslated || info.HasVideo || fromCommand && (info.HasPhoto || info.HasQuote))) return null;
+            if (info == null || !info.Found || !(info.HasVideo || info.IsTranslated || fromCommand)) return null;
 
             return new FixedLink
             {

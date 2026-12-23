@@ -121,7 +121,8 @@ namespace vxtwitterbot.Functions
     /// <summary>What the bot should post for a whole message.</summary>
     public class LinkFix
     {
-        public string Content { get; set; } = "";
+        public string Content { get; set; } = "";          // every link, for when we hide the original's previews
+        public string FixedLinksOnly { get; set; } = "";   // for when we can't, so nothing shows up twice
         public List<string> PrepareUrls { get; set; } = new();
     }
 }

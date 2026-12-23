@@ -12,8 +12,8 @@ namespace vxtwitterbot.Functions
         /// Discord can only hide the previews of a whole message, not of one link. So as soon as we fix one link,
         /// the reply repeats all the others too, and their previews show up there instead of disappearing.
         ///
-        /// fromCommand: someone asked for this with /fix or "Fix embed". Then we also improve tweets that only have
-        /// pictures or quote another tweet, and leave out the other links: a command can't hide the original's previews, so they'd show twice.
+        /// fromCommand: someone asked for this with /fix or "Fix embed". Then we improve every tweet, also the ones
+        /// without a video that we normally leave alone.
         /// </summary>
         public static async Task<LinkFix?> BuildFixAsync(string message, HttpClient httpClient, JSONReader config, bool nsfwChannel, bool fromCommand = false)
         {
@@ -21,14 +21,14 @@ namespace vxtwitterbot.Functions
             bool anyFixed = false;
 
             var fix = new LinkFix();
-            var lines = new List<string>();
+            var allLines = new List<string>();
+            var fixedLines = new List<string>();
             var seen = new HashSet<string>();
 
             foreach (string link in Links.FindLinks(message))
             {
                 FixedLink? fixedLink = await FixLinkAsync(link, httpClient, config, fromCommand);
                 anyFixed = anyFixed || fixedLink != null;
-                if (fixedLink == null && fromCommand) continue;
 
                 string url = fixedLink?.Url ?? link;
                 if (!seen.Add(url)) continue;   // same link twice in one message
@@ -36,14 +36,16 @@ namespace vxtwitterbot.Functions
                 bool nsfw = fixedLink?.Nsfw ?? false;
                 string line = (spoilered || nsfw && !nsfwChannel) ? $"|| {url} ||" : url;
                 if (nsfw) line = "**NSFW**\n" + line;
-                lines.Add(line);
+                allLines.Add(line);
+                if (fixedLink != null) fixedLines.Add(line);
 
                 if (fixedLink?.PrepareUrl != null) fix.PrepareUrls.Add(fixedLink.PrepareUrl);
             }
 
             if (!anyFixed) return null;
 
-            fix.Content = string.Join("\n", lines);
+            fix.Content = string.Join("\n", allLines);
+            fix.FixedLinksOnly = string.Join("\n", fixedLines);
             return fix;
         }
 
